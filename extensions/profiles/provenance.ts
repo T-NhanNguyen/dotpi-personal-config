@@ -28,7 +28,7 @@ export function resourceParents(path: string, origin: Origin): Parent[] {
 export function toolParents(name: string, source: SourceInfo | undefined): Parent[] {
 	if (!source) return [{ id: "unknown-tools", label: "Tools with no source metadata" }];
 	if (CORE_NAMES.has(name) && source.source === "builtin" && source.path === `builtin:${name}`) return [CORE];
-	if (source.path.startsWith("<")) return [{ id: `synthetic:${source.source}`, label: `Tools from ${source.source}` }];
+	if (source.path.startsWith("<")) return [{ id: `synthetic:${source.source}`, label: `Tools from ${source.source}`, note: "Added by the app that runs Pi" }];
 	if (source.path.startsWith("builtin:")) {
 		return [{ id: source.path, label: `${source.path.slice(8)} (bundled extension)` }];
 	}

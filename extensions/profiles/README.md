@@ -2,7 +2,8 @@
 
 Open a trusted project and run `/profile` to select or create a local profile. In
 PiChamber builds that expose `globalThis.pichamber.control`, you can also use the
-**Profile** control in the composer. In the Pi terminal, the footer shows the
+**Profile** control in the composer, and builds with `pichamber.panel` add a
+**Profiles** panel (see below). In the Pi terminal, the footer shows the
 profile this session loaded, including `Profile: None`. Run `/profile` to pick
 from a list, or `/profile none` to remove the profile.
 
@@ -24,6 +25,34 @@ Rename moves the whole folder and preserves its saved filters. Delete removes
 all files in the folder after confirmation. Switch away from the profile before
 renaming or deleting it. Other projects that point to that folder need to select
 a new profile themselves.
+
+## Manage and edit profiles in PiChamber
+
+PiChamber 1.0.8 and later show a **Profiles** panel on the context rail of a
+trusted project. Its badge names the profile this session loaded.
+
+- The list shows each profile and how many items it hides. **Use no profile**
+  removes the selection. **New profile** creates one without selecting it.
+- Click a profile to open it. Untick the skills, tools and prompts it should
+  hide, then press **Save**. Nothing is written until you save, and **Discard**
+  drops the edits. Ticking a group toggles everything in it.
+- **Use this profile** selects it and reloads the session. On the active
+  profile the button reads **Apply again**, which loads saved changes.
+- **Rename** and **Delete** are at the bottom of a profile's page. Both are
+  off while the project uses that profile, the same rule as the terminal.
+- If another session changes the project's profile, the panel says so and
+  offers to load the new one.
+
+A phone has no rail. Run `/profile --manage` there, or pick **Manage
+profiles…** at the end of the `/profile` list, and press **Open Profiles** on
+the card that appears in the chat.
+
+The panel sends `/profile` commands, so the terminal and the panel share one
+set of rules: `/profile --create <name>`, `--rename <old> <new>`,
+`--delete <name>` and `--save <name> <revision> <selection>`. The last one is
+for the panel only. Its revision names the list the page was drawn from, and a
+save from an older list is refused. In PiChamber the outcome of each command
+shows in the panel, not in the chat.
 
 ## Edit a profile in the terminal
 
@@ -47,7 +76,7 @@ being edited. Tools registered by the same extension can be toggled separately;
 the extension itself stays loaded, including its hooks and slash commands.
 **Pi built-ins** shows core harness tools like `read` and `edit` separately from
 extensions. Those tools are still visible and editable, but usually stay on.
-PiChamber still switches profiles but does not show the editor.
+PiChamber shows the same list in its Profiles panel.
 
 Saved filters live in `profiles/<name>/filters.json` and are ignored by Git.
 Paths inside `profiles/` are relative; other skill and prompt paths can be
@@ -78,6 +107,6 @@ From the repo root, run:
 node extensions/profiles/tests/switching.mjs /path/to/pi-coding-agent/dist/index.js
 ```
 
-This uses real Pi sessions with temporary settings and stubbed composer and
-terminal interactions. It needs no model request and doesn't change your
+This uses real Pi sessions with temporary settings and stubbed composer, panel
+and terminal interactions. It needs no model request and doesn't change your
 installed Pi settings.

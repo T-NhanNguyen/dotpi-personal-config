@@ -31,7 +31,7 @@ try {
 	mkdirSync(agentDir);
 	mkdirSync(extra);
 	cpSync(new URL("package.json", repo), join(pkg, "package.json"));
-	for (const file of ["index.ts", "editor.ts", "storage.ts", "provenance.ts", "tool-availability.ts"]) {
+	for (const file of ["index.ts", "editor.ts", "panel.ts", "panel.html", "storage.ts", "provenance.ts", "tool-availability.ts"]) {
 		cpSync(new URL(`extensions/profiles/${file}`, repo), join(pkg, "extensions", "profiles", file));
 	}
 	cpSync(new URL("profiles", repo), join(pkg, "profiles"), {
@@ -47,7 +47,7 @@ try {
 	writeJson(join(agentDir, "settings.json"), { packages: [pkg] });
 	writeJson(path, initial);
 
-	async function open({ label, trusted = true, history = false, waitForIdle = async () => {}, custom, input, select, reload }) {
+	async function open({ label, trusted = true, history = false, waitForIdle = async () => {}, custom, input, select, reload, panel = false }) {
 		const settingsManager = SettingsManager.create(cwd, agentDir);
 		settingsManager.setProjectTrusted(trusted);
 		const sessionManager = SessionManager.inMemory(cwd);
@@ -57,7 +57,12 @@ try {
 		const notifications = [];
 		const controls = [];
 		const statuses = new Map();
-		globalThis.pichamber = label === "cli" ? undefined : { async control(_ctx, control) { controls.push(control); } };
+		const panels = [];
+		const cards = [];
+		globalThis.pichamber = label === "cli" ? undefined : {
+			async control(_ctx, control) { controls.push(control); },
+			...(panel ? { async panel(_ctx, value) { panels.push(value); }, async card(_ctx, value) { cards.push(value); } } : {}),
+		};
 		await session.bindExtensions({
 			mode: custom ? "tui" : "rpc",
 			uiContext: {
@@ -69,7 +74,7 @@ try {
 			commandContextActions: { reload: reload ?? (() => session.reload()), waitForIdle },
 			onError(event) { assert.fail(`${label}: ${JSON.stringify(event)}`); },
 		});
-		return { session, sessionManager, controls, notifications, statuses };
+		return { session, sessionManager, controls, notifications, statuses, panels, cards };
 	}
 
 	function expectResources({ session }, profile) {
@@ -438,7 +443,112 @@ try {
 	assert.ok(existsSync(profilePath("embedded")) && existsSync(profilePath("webdev")));
 	assert.deepEqual(readJson(path), initial);
 	assert.equal(existsSync(lock), false);
-	console.log("Profile integration checks passed: switching, editing, creation, renaming, deletion, filters and restoration.");
+
+	// PiChamber: the Profiles panel, and the commands its buttons run.
+	const untrustedPanel = await open({ label: "untrusted", trusted: false, panel: true });
+	assert.deepEqual(untrustedPanel.panels.at(-1), { id: "dotpi-profiles", remove: true });
+	const offered = [];
+	const chamber = await open({ label: "chamber", panel: true, async select(_title, options) { offered.push(options); return options.at(-1); } });
+	const shown = () => chamber.panels.at(-1);
+	const profile = (name) => shown().body.data.profiles.find((entry) => entry.name === name);
+	const leaves = (nodes) => nodes.flatMap((node) => node.c ? leaves(node.c) : [node]);
+	const maskOf = ({ count }, hidden) => {
+		const digits = new Array(Math.max(1, Math.ceil(count / 4))).fill(0);
+		for (const i of hidden) digits[i >> 2] |= 1 << (i & 3);
+		return digits.map((digit) => digit.toString(16)).join("");
+	};
+	assert.equal(shown().id, "dotpi-profiles");
+	assert.equal(shown().title, "Profiles");
+	assert.equal(shown().badge, null);
+	assert.equal(shown().attention, null);
+	assert.match(shown().body.html, /pichamber\.run\(/);
+	assert.ok(Buffer.byteLength(JSON.stringify(shown().body)) < 256 * 1024, "PiChamber's panel limit");
+	assert.equal(shown().body.data.active, null);
+	assert.deepEqual(shown().body.data.profiles.map(({ name }) => name), ["embedded", "webdev"]);
+	const webdev = profile("webdev");
+	assert.equal(leaves(webdev.tree).length, webdev.count);
+	const hidden = leaves(webdev.tree).filter(({ i }) => webdev.off.includes(i)).map(({ k, l }) => `${k}: ${l}`);
+	const kept = readJson(filtersPath);
+	assert.equal(hidden.length, kept.skills.length + kept.tools.length + kept.prompts.length);
+	assert.ok(hidden.includes("Tool: test_first") && hidden.includes("Skill: web-accessibility") && !hidden.includes("Tool: read"));
+
+	await chamber.session.prompt("/profile --create ../escape");
+	assert.equal(shown().body.data.notice.tone, "error");
+	assert.equal(existsSync(join(pkg, "escape")), false);
+	await chamber.session.prompt("/profile --create scratch");
+	assert.deepEqual(shown().body.data.notice, { tone: "info", text: "Created scratch. It is not selected until you use it." });
+	assert.equal(readJson(join(profilePath("scratch"), "package.json")).name, "profile-scratch");
+	assert.ok(chamber.controls.at(-1).options.some(({ command }) => command === "profile scratch"));
+	assert.deepEqual(readJson(path), initial, "Creating must not select the profile");
+	await chamber.session.prompt("/profile --create scratch");
+	assert.match(shown().body.data.notice.text, /already in use/);
+	await chamber.session.prompt("/profile --rename scratch webdev");
+	assert.equal(shown().body.data.notice.tone, "error");
+	await chamber.session.prompt("/profile --rename scratch renamed");
+	assert.match(shown().body.data.notice.text, /Renamed scratch to renamed/);
+	assert.deepEqual(shown().body.data.profiles.map(({ name }) => name), ["embedded", "renamed", "webdev"]);
+	assert.equal(existsSync(profilePath("scratch")), false);
+
+	const before = profile("renamed");
+	const read = leaves(before.tree).find(({ k, l }) => k === "Tool" && l === "read").i;
+	const renamedFilters = join(profilePath("renamed"), "filters.json");
+	await chamber.session.prompt(`/profile --save renamed ${before.rev} ${maskOf(before, [read]).slice(1)}`);
+	assert.match(shown().body.data.notice.text, /does not match this profile/);
+	assert.equal(existsSync(renamedFilters), false);
+	await chamber.session.prompt(`/profile --save renamed ${before.rev} ${maskOf(before, [read])}`);
+	assert.deepEqual(shown().body.data.notice, { tone: "info", saved: "renamed", text: "Saved renamed. Use it to apply the changes." });
+	assert.deepEqual(readJson(renamedFilters), { skills: [], tools: ["read"], prompts: [] });
+	assert.deepEqual(profile("renamed").off, [read]);
+	assert.notEqual(profile("renamed").rev, before.rev);
+	// A page drawn before that save must not write its older list over it.
+	await chamber.session.prompt(`/profile --save renamed ${before.rev} ${maskOf(before, [])}`);
+	assert.match(shown().body.data.notice.text, /changed after the panel loaded it/);
+	assert.deepEqual(readJson(renamedFilters).tools, ["read"]);
+	assert.equal(chamber.notifications.length, 0, "The panel shows these outcomes, not the chat");
+
+	await chamber.session.prompt("/profile renamed");
+	assert.equal(shown().badge, "renamed");
+	assert.equal(shown().body.data.active, "renamed");
+	assert.equal(chamber.session.getActiveToolNames().includes("read"), false);
+	for (const command of ["/profile --delete renamed", "/profile --rename renamed other"]) {
+		await chamber.session.prompt(command);
+		assert.deepEqual(shown().body.data.notice, { tone: "error", text: "Switch to None or another profile first." });
+	}
+	assert.equal(existsSync(profilePath("renamed")), true);
+
+	// Another session switches the project: say so once, and keep it in the panel.
+	writeJson(path, { ...initial, packages: [keep, profilePath("webdev")] });
+	const stale = () => chamber.notifications.filter(({ text }) => /still runs renamed/.test(text)).length;
+	for (let turn = 0; turn < 3; turn++) {
+		await chamber.session.extensionRunner.emit({ type: "before_agent_start", prompt: "next turn", systemPrompt: "" });
+	}
+	assert.equal(stale(), 1);
+	for (let i = 0; i < 100 && shown().attention !== "warning"; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(shown().attention, "warning");
+	assert.equal(shown().body.data.project, "webdev");
+	assert.equal(shown().body.data.active, "renamed");
+
+	await chamber.session.prompt("/profile none");
+	assert.deepEqual(readJson(path), initial);
+	assert.equal(shown().attention, null);
+	await chamber.session.prompt("/profile --delete missing");
+	assert.match(shown().body.data.notice.text, /No profile named "missing"/);
+	await chamber.session.prompt("/profile --delete renamed");
+	assert.deepEqual(shown().body.data.notice, { tone: "info", text: "Deleted renamed." });
+	assert.equal(existsSync(profilePath("renamed")), false);
+	assert.deepEqual(shown().body.data.profiles.map(({ name }) => name), ["embedded", "webdev"]);
+	await chamber.session.prompt("/profile --bogus");
+	assert.match(shown().body.data.notice.text, /Unknown option --bogus/);
+
+	// The dialog's last entry and /profile --manage post the card that opens the panel on a phone.
+	await chamber.session.prompt("/profile");
+	assert.deepEqual(offered.at(-1), ["none", "embedded", "webdev", "Manage profiles…"]);
+	await chamber.session.prompt("/profile --manage");
+	assert.equal(chamber.cards.length, 2);
+	assert.deepEqual(chamber.cards.at(-1).actions, [{ label: "Open Profiles", open: { panel: "dotpi-profiles" } }]);
+	assert.deepEqual(readJson(path), initial);
+	assert.equal(existsSync(lock), false);
+	console.log("Profile integration checks passed: switching, editing, creation, renaming, deletion, filters, restoration and the PiChamber panel.");
 } finally {
 	for (const session of opened) session.dispose();
 	rmSync(tmp, { recursive: true, force: true });

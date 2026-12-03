@@ -56,11 +56,11 @@ export function pickProfile(ctx: Context, names: string[], highlight: string | u
 	});
 }
 
-type Node = { groups: Map<string, Branch>; items: Resource[] };
-type Branch = Node & { parent: Parent; descendants: Resource[]; collapsed: boolean };
+export type Node = { groups: Map<string, Branch>; items: Resource[] };
+export type Branch = Node & { parent: Parent; descendants: Resource[]; collapsed: boolean };
 type Row = { depth: number } & ({ branch: Branch } | { item: Resource });
 
-function groupResources(resources: Resource[]): Node {
+export function groupResources(resources: Resource[]): Node {
 	const root: Node = { groups: new Map(), items: [] };
 	for (const item of resources) {
 		let node = root;
@@ -78,11 +78,14 @@ function groupResources(resources: Resource[]): Node {
 	return root;
 }
 
-function visibleRows(node: Node, depth = 0): Row[] {
-	const groups = [...node.groups.values()].sort((a, b) =>
+export function sortedBranches(node: Node): Branch[] {
+	return [...node.groups.values()].sort((a, b) =>
 		Number(Boolean(b.parent.note)) - Number(Boolean(a.parent.note)) || a.parent.label.localeCompare(b.parent.label));
+}
+
+function visibleRows(node: Node, depth = 0): Row[] {
 	return [
-		...groups.flatMap((branch): Row[] => [
+		...sortedBranches(node).flatMap((branch): Row[] => [
 			{ depth, branch },
 			...(branch.collapsed ? [] : visibleRows(branch, depth + 1)),
 		]),

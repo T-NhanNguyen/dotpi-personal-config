@@ -1,10 +1,12 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { editProfile, pickProfile } from "./editor.js";
+import { filtersFromMask, publishPanel, revisionOf, showPanelCard, type Editable, type Notice, type PanelHost } from "./panel.js";
 import { toolParents, UNAVAILABLE } from "./provenance.js";
 import { registerProfileToolFilter } from "./tool-availability.ts";
 import { activeSelection, createProfile, deleteProfile, GROUPS, listProfileResources, listProfiles, readFilters, readMaskedTools, renameProfile, saveFilters, writeProfile, type Resource } from "./storage.js";
 
 const MAX_COMPOSER_PROFILES = 11; // The twelfth option is None.
+const MANAGE = "Manage profiles…";
 type Choice = { value: string; label: string; command: string };
 type Control = { id: string; remove: true } | {
 	id: string; kind: "cycle"; label: string; description: string; value: string; options: Choice[];
@@ -13,7 +15,7 @@ type Control = { id: string; remove: true } | {
 function chamberHost() {
 	return globalThis as typeof globalThis & {
 		__PICHAMBER__?: unknown;
-		pichamber?: { control?: (ctx: ExtensionContext, control: Control) => Promise<void> };
+		pichamber?: PanelHost & { control?: (ctx: ExtensionContext, control: Control) => Promise<void> };
 	};
 }
 
@@ -48,7 +50,49 @@ export default function (pi: ExtensionAPI) {
 	let loaded: ReturnType<typeof activeSelection> = { name: undefined, mask: undefined };
 	let disabledTools: ReadonlySet<string> | undefined;
 	const removedTools = new Set<string>();
+	let warned: string | undefined;
 	registerProfileToolFilter(pi, () => disabledTools);
+
+	/** What a profile can hide here, with its saved filters: the rows of the terminal editor and of the panel. */
+	async function editable(cwd: string, name: string): Promise<Editable> {
+		const { filters: saved, revision } = readFilters(name);
+		const available = await listProfileResources(cwd, name);
+		const tools = new Map(pi.getAllTools().map(({ name, sourceInfo }) => [name, sourceInfo]));
+		for (const name of new Set([...pi.getActiveTools(), ...removedTools])) {
+			available.push({ group: "tools", id: name, label: name, parents: toolParents(name, tools.get(name)) });
+		}
+		const rows = new Map<string, Resource>();
+		for (const row of available) rows.set(`${row.group}:${row.id}`, row);
+		for (const group of GROUPS) {
+			for (const id of saved[group]) {
+				const key = `${group}:${id}`;
+				if (!rows.has(key)) rows.set(key, { group, id, label: id, parents: [UNAVAILABLE] });
+			}
+		}
+		const resources = [...rows.values()].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.label.localeCompare(b.label));
+		return { saved, revision, resources };
+	}
+
+	/** Declares the composer control and the panel again, from what is on disk now. */
+	async function publish(ctx: ExtensionContext, notice?: Notice) {
+		const trusted = ctx.isProjectTrusted();
+		await publishControl(ctx, trusted, loaded.name);
+		let project = loaded.name;
+		try {
+			if (trusted) project = activeSelection(ctx.cwd).name;
+		} catch {
+			// Unreadable settings: the next switch reports them.
+		}
+		await publishPanel(
+			chamberHost().pichamber, ctx,
+			{ trusted, loaded: loaded.name, project, profiles: trusted ? listProfiles() : [], notice },
+			(name) => editable(ctx.cwd, name),
+		);
+	}
+
+	function assertUnused(cwd: string, name: string) {
+		if (loaded.name === name || activeSelection(cwd).name === name) throw new Error("Switch to None or another profile first.");
+	}
 
 	function filterTools() {
 		const disabled = disabledTools;
@@ -70,7 +114,8 @@ export default function (pi: ExtensionAPI) {
 			disabledTools = new Set(loaded.name ? readMaskedTools(loaded.mask) : []);
 			filterTools();
 			if (terminal) ctx.ui.setStatus("project-profile", ctx.ui.theme.fg("dim", `Profile: ${loaded.name ?? "None"}`));
-			await publishControl(ctx, trusted, loaded.name);
+			warned = undefined;
+			await publish(ctx);
 		} catch (error) {
 			if (terminal) ctx.ui.setStatus("project-profile", ctx.ui.theme.fg("dim", "Profile: unavailable"));
 			ctx.ui.notify(`Profiles: ${String(error)}`, "error");
@@ -101,7 +146,13 @@ export default function (pi: ExtensionAPI) {
 			const detail = current.name !== loaded.name
 				? `Project profile is now ${current.name ?? "none"}; this session still runs ${loaded.name ?? "none"}.`
 				: `This session hasn't loaded the latest ${current.name ?? "project"} profile settings.`;
-			ctx.ui.notify(`${detail} Run /profile ${current.name ?? "none"} to load it.`, "warning");
+			// PiChamber keeps a notice as a row in the chat, so say it once per
+			// change there. The panel shows it until this session loads the change.
+			const change = `${current.name ?? ""}\n${current.mask ?? ""}`;
+			const chamber = chamberHost().pichamber;
+			if (!chamber || warned !== change) ctx.ui.notify(`${detail} Run /profile ${current.name ?? "none"} to load it.`, "warning");
+			if (chamber && warned !== change) void publish(ctx).catch(() => {});
+			warned = change;
 		}
 	});
 
@@ -127,9 +178,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				highlighted = choice.name;
 				if (choice.kind === "rename" || choice.kind === "delete") {
-					if (loaded.name === choice.name || activeSelection(ctx.cwd).name === choice.name) {
-						throw new Error("Switch to None or another profile first.");
-					}
+					assertUnused(ctx.cwd, choice.name);
 					if (choice.kind === "rename") {
 						const entered = await ctx.ui.input(`Rename ${choice.name}`, choice.name);
 						if (entered === undefined) continue;
@@ -148,21 +197,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					continue;
 				}
-				const { filters: saved, revision } = readFilters(choice.name);
-				const available = await listProfileResources(ctx.cwd, choice.name);
-				const tools = new Map(pi.getAllTools().map(({ name, sourceInfo }) => [name, sourceInfo]));
-				for (const name of new Set([...pi.getActiveTools(), ...removedTools])) {
-					available.push({ group: "tools", id: name, label: name, parents: toolParents(name, tools.get(name)) });
-				}
-				const rows = new Map<string, Resource>();
-				for (const row of available) rows.set(`${row.group}:${row.id}`, row);
-				for (const group of GROUPS) {
-					for (const id of saved[group]) {
-						const key = `${group}:${id}`;
-						if (!rows.has(key)) rows.set(key, { group, id, label: id, parents: [UNAVAILABLE] });
-					}
-				}
-				const resources = [...rows.values()].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.label.localeCompare(b.label));
+				const { saved, revision, resources } = await editable(ctx.cwd, choice.name);
 				const savedChanges = await editProfile(ctx, choice.name, resources, saved, (filters) => {
 					saveFilters(choice.name, filters, revision);
 				});
@@ -173,19 +208,75 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	/**
+	 * `/profile --create|--rename|--delete|--save`: what the PiChamber panel's
+	 * buttons run. A profile name cannot start with a dash, so an option never
+	 * reads as one.
+	 */
+	async function manage(action: string, [name = "", second = "", third = ""]: string[], ctx: ExtensionCommandContext) {
+		let notice: Notice;
+		try {
+			if (!["create", "rename", "delete", "save"].includes(action)) throw new Error(`Unknown option --${action}.`);
+			if (action === "create") {
+				createProfile(name);
+				notice = { tone: "info", text: `Created ${name}. It is not selected until you use it.` };
+			} else if (!listProfiles().includes(name)) {
+				throw new Error(`No profile named "${name}".`);
+			} else if (action === "rename") {
+				assertUnused(ctx.cwd, name);
+				renameProfile(ctx.cwd, name, second);
+				notice = { tone: "info", text: `Renamed ${name} to ${second}. Projects that used the old name must select the new one.` };
+			} else if (action === "delete") {
+				assertUnused(ctx.cwd, name);
+				deleteProfile(ctx.cwd, name);
+				notice = { tone: "info", text: `Deleted ${name}.` };
+			} else {
+				const current = await editable(ctx.cwd, name);
+				if (revisionOf(current) !== second) throw new Error(`${name} changed after the panel loaded it, so nothing was saved. Check the list and save again.`);
+				saveFilters(name, filtersFromMask(current.resources, third), current.revision);
+				notice = { tone: "info", saved: name, text: loaded.name === name ? `Saved ${name}. Apply it again to load the changes into this session.` : `Saved ${name}. Use it to apply the changes.` };
+			}
+		} catch (error) {
+			notice = { tone: "error", text: error instanceof Error ? error.message : String(error) };
+		}
+		// The panel shows the outcome. Without a panel, say it.
+		if (typeof chamberHost().pichamber?.panel !== "function") ctx.ui.notify(notice.text, notice.tone);
+		await publish(ctx, notice);
+	}
+
+	/** PiChamber with panels and cards: where the profiles are managed. */
+	function panelHost() {
+		const chamber = chamberHost().pichamber;
+		return chamber && typeof chamber.panel === "function" && typeof chamber.card === "function" ? chamber : undefined;
+	}
+
+	async function chooseInDialog(ctx: ExtensionCommandContext) {
+		const panel = panelHost();
+		const profiles = ["none", ...listProfiles()];
+		const choice = await ctx.ui.select("Profile for this project", panel ? [...profiles, MANAGE] : profiles);
+		if (choice !== MANAGE || !panel) return choice;
+		await showPanelCard(panel, ctx);
+	}
+
 	pi.registerCommand("profile", {
-		description: "Switch a project profile. In the terminal picker: e edit, a add, r rename, d delete.",
+		description: "Switch a project profile. In the terminal picker: e edit, a add, r rename, d delete. In PiChamber: /profile --manage.",
 		handler: async (args, ctx) => {
 			if (!ctx.isProjectTrusted()) {
 				ctx.ui.notify("Trust this project before switching profiles.", "warning");
 				return;
 			}
+			const option = /^--([a-z]+)(?:\s+(.*))?$/.exec(args.trim());
+			if (option && option[1] !== "manage") return manage(option[1], (option[2] ?? "").split(/\s+/).filter(Boolean), ctx);
 			let target: string | undefined;
 			try {
 				const terminal = ctx.hasUI && isTerminal(ctx);
-				const choice = args.trim() || (terminal
-					? await chooseInTerminal(ctx)
-					: await ctx.ui.select("Profile for this project", ["none", ...listProfiles()]));
+				const panel = option ? panelHost() : undefined;
+				if (panel) {
+					// A phone has no rail: the card's button opens the panel there.
+					await showPanelCard(panel, ctx);
+					return;
+				}
+				const choice = (option ? "" : args.trim()) || (terminal ? await chooseInTerminal(ctx) : await chooseInDialog(ctx));
 				if (!choice) return;
 				if (choice !== "none" && !listProfiles().includes(choice)) {
 					ctx.ui.notify(`No profile named "${choice}".`, "error");

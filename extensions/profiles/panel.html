@@ -1,0 +1,384 @@
+<style>
+  #app { display: flex; flex-direction: column; gap: 24px; padding: 6px 6px 28px; }
+  p, h2, h4 { margin: 0; }
+  section { display: flex; flex-direction: column; gap: 10px; }
+  .muted { color: var(--pc-muted); }
+  .lead { font-size: 13px; color: var(--pc-muted); }
+  .lead, small, .notice { text-wrap: pretty; }
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .line input[type=text] { flex: 1 1 160px; min-width: 0; }
+  button:disabled, input:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--pc-accent); border-color: var(--pc-accent); color: var(--pc-bg); }
+  button.danger { color: var(--pc-bad); }
+
+  .notice { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--pc-border); border-radius: 8px; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; }
+  .notice.error { border-color: var(--pc-bad); }
+  .notice.warn { border-color: var(--pc-warn); }
+
+  .rows { border: 1px solid var(--pc-border); border-radius: 8px; overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 10px 12px; border: 0; border-radius: 0; background: none; font-size: 13px; text-align: left; }
+  .row + .row { border-top: 1px solid var(--pc-border); }
+  .row:hover { background: var(--pc-surface); }
+  .row .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .row .desc { flex: 1; text-align: right; white-space: nowrap; font-size: 12px; color: var(--pc-muted); font-variant-numeric: tabular-nums; }
+  .row pc-status { flex: none; }
+  .row::after { content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 0 2px; border-right: 1.5px solid var(--pc-muted); border-top: 1.5px solid var(--pc-muted); transform: rotate(45deg); }
+
+  .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+  .title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .title h2 { font-size: 16px; overflow-wrap: anywhere; }
+
+  /* No overflow here: it would stop the footer from sticking to the panel's bottom edge. */
+  .tree { border: 1px solid var(--pc-border); border-radius: 8px; font-size: 13px; }
+  .tree > .branch + .branch { border-top: 1px solid var(--pc-border); }
+  .tree > .branch > .node { background: var(--pc-surface); }
+  .tree > .branch:first-child > .node { border-radius: 7px 7px 0 0; }
+  .children[hidden] { display: none; }
+  .children .branch { margin-left: 24px; }
+  .node { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 12px 0 4px; }
+  .node.leaf { padding-left: 36px; }
+  .node label { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; padding: 7px 0; cursor: pointer; }
+  .node input { margin: 0; flex: none; }
+  .node .text { display: flex; flex-direction: column; min-width: 0; flex: 1; overflow-wrap: anywhere; line-height: 1.35; }
+  .node.group .name { font-weight: 500; }
+  .node .note { font-size: 12px; color: var(--pc-muted); }
+  .node .tag { flex: none; font-size: 12px; color: var(--pc-muted); font-variant-numeric: tabular-nums; }
+  .fold { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; background: none; color: var(--pc-muted); }
+  .fold::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+  .fold[aria-expanded=false]::before { transform: translateX(-2px) rotate(-45deg); }
+
+  .savebar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 49px; padding: 8px 8px 8px 12px; background: var(--pc-bg); border-top: 1px solid var(--pc-border); border-radius: 0 0 7px 7px; }
+  .manage { display: flex; flex-direction: column; gap: 20px; padding-top: 24px; border-top: 1px solid var(--pc-border); }
+
+  /* A finger needs taller rows, and iOS zooms into a field under 16px. */
+  @media (pointer: coarse) {
+    .node label { padding: 11px 0; }
+    .node input { width: 18px; height: 18px; }
+    .fold { width: 36px; height: 36px; }
+    .node.leaf { padding-left: 44px; }
+    input[type=text] { font-size: 16px; }
+    button:not(.fold) { min-height: 40px; }
+    .row { min-height: 44px; }
+  }
+</style>
+<div id="app"></div>
+<script>
+(function () {
+  var PANEL = 'dotpi-profiles';
+  var NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+  var app = document.getElementById('app');
+  var data = null;
+  var item = null;
+  var drafts = {};      // profile name -> { rev, off: Set of row indexes hidden in the profile }
+  var folded = {};      // "profile/path" -> true
+  var pending = false;  // a command is on its way
+  var failure = '';     // why the last command did not run
+  var newName = '';
+  var renameTo = {};    // profile name -> text in its Rename box
+  var confirming = '';  // profile whose Delete asks to confirm
+  var renamed = {};     // old name -> new name: the app still has the page open under the old one
+  var problem = '';     // the error on screen, to bring a new one into view
+  var seen = null;      // the notice that was up when the reader moved to another page
+
+  function h(tag, attrs, children) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (key) {
+      var value = attrs[key];
+      if (value === false || value == null) return;
+      if (key === 'text') node.textContent = value;
+      else if (key.slice(0, 2) === 'on') node.addEventListener(key.slice(2), value);
+      else if (key === 'checked' || key === 'disabled' || key === 'hidden' || key === 'value') node[key] = value;
+      else node.setAttribute(key, value === true ? '' : value);
+    });
+    (children || []).forEach(function (child) { if (child) node.append(child); });
+    return node;
+  }
+
+  // The page's frame does not allow forms, so a field's Enter key is handled here.
+  function onEnter(action) {
+    return function (event) {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      action();
+    };
+  }
+
+  function validName(name) { return name !== 'none' && NAME.test(name); }
+
+  function run(args) {
+    if (pending) return;
+    pending = true;
+    failure = '';
+    render();
+    pichamber.run('profile', args).then(function () {
+      pending = false;
+      render();
+    }, function (error) {
+      pending = false;
+      failure = (error && error.message) || 'The command did not run. Try again.';
+      render();
+    });
+  }
+
+  function profileOf(name) {
+    var list = (data && data.profiles) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].name === name) return list[i];
+    return null;
+  }
+
+  function draftOf(profile) {
+    var draft = drafts[profile.name];
+    if (!draft || draft.rev !== profile.rev) {
+      draft = drafts[profile.name] = { rev: profile.rev, off: new Set(profile.off) };
+    }
+    return draft;
+  }
+
+  function changes(profile) {
+    var draft = draftOf(profile);
+    var saved = new Set(profile.off);
+    var count = 0;
+    draft.off.forEach(function (index) { if (!saved.has(index)) count++; });
+    saved.forEach(function (index) { if (!draft.off.has(index)) count++; });
+    return count;
+  }
+
+  // One hex digit per four rows; a set bit hides that row in the profile.
+  function mask(count, off) {
+    var out = '';
+    for (var i = 0; i < count; i += 4) {
+      var digit = 0;
+      for (var bit = 0; bit < 4; bit++) if (off.has(i + bit)) digit |= 1 << bit;
+      out += digit.toString(16);
+    }
+    return out || '0';
+  }
+
+  function leaves(node, into) {
+    if (node.c) node.c.forEach(function (child) { leaves(child, into); });
+    else into.push(node.i);
+    return into;
+  }
+
+  function notices() {
+    var out = [];
+    if (failure) out.push(h('div', { class: 'notice error', role: 'alert', text: failure }));
+    else if (data.notice && data.notice !== seen) out.push(h('div', { class: 'notice' + (data.notice.tone === 'error' ? ' error' : ''), role: 'status', text: data.notice.text }));
+    if ((data.project || null) !== (data.active || null)) {
+      var target = data.project || 'none';
+      out.push(h('div', { class: 'notice warn' }, [
+        h('div', { text: 'This project now uses ' + (data.project || 'no profile') + '. This session still runs ' + (data.active || 'no profile') + '.' }),
+        h('div', { class: 'line' }, [
+          h('button', { type: 'button', disabled: pending, text: data.project ? 'Load ' + data.project : 'Load no profile', onclick: function () { run(target); } }),
+        ]),
+      ]));
+    }
+    return out;
+  }
+
+  function listView() {
+    var profiles = data.profiles || [];
+    var rows = profiles.map(function (profile) {
+      var hidden = profile.off ? profile.off.length : 0;
+      return h('button', { type: 'button', class: 'row', 'data-profile': profile.name, onclick: function () { pichamber.open(PANEL, profile.name); } }, [
+        h('span', { class: 'name', text: profile.name }),
+        profile.name === data.active ? h('pc-status', { label: 'Active', tone: 'success' }) : null,
+        h('span', { class: 'desc', text: profile.error ? 'Could not read' : hidden ? hidden + ' hidden' : '' }),
+      ]);
+    });
+    var create = function () {
+      var typed = newName.trim();
+      if (!validName(typed)) return;
+      newName = '';
+      run('--create ' + typed);
+    };
+    return [
+      h('p', { class: 'lead', text: 'A profile adds its own skills, extensions and prompts to this project, and can hide ones you do not need here.' }),
+    ].concat(notices(), [
+      h('section', {}, [
+        profiles.length ? h('div', { class: 'rows' }, rows) : h('p', { class: 'lead', text: 'No profiles yet.' }),
+        data.active ? h('div', { class: 'line' }, [
+          h('button', { type: 'button', disabled: pending, text: 'Use no profile', onclick: function () { run('none'); } }),
+        ]) : null,
+      ]),
+      h('section', {}, [
+        h('h4', { text: 'New profile' }),
+        h('div', { class: 'line' }, [
+          h('input', { type: 'text', value: newName, placeholder: 'firmware-review', 'aria-label': 'New profile name', maxlength: 40, autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false',
+            oninput: function (event) { newName = event.target.value; syncCreate(); }, onkeydown: onEnter(create) }),
+          h('button', { type: 'button', id: 'create', disabled: pending || !validName(newName.trim()), text: 'Create', onclick: create }),
+        ]),
+        h('small', { text: 'Lowercase letters, digits and dashes. A new profile is not selected until you use it.' }),
+      ]),
+    ]);
+  }
+
+  function syncCreate() {
+    var button = document.getElementById('create');
+    if (button) button.disabled = pending || !validName(newName.trim());
+  }
+
+  function treeView(profile) {
+    var draft = draftOf(profile);
+    var boxes = [];   // { input, rows, tag } for every checkbox, to redraw after a toggle
+    var bar = {};
+
+    function sync() {
+      boxes.forEach(function (box) {
+        var hidden = box.rows.filter(function (index) { return draft.off.has(index); }).length;
+        box.input.checked = hidden === 0;
+        box.input.indeterminate = hidden > 0 && hidden < box.rows.length;
+        if (box.tag) box.tag.textContent = (box.rows.length - hidden) + ' of ' + box.rows.length;
+      });
+      var count = changes(profile);
+      bar.save.disabled = pending || count === 0;
+      bar.discard.hidden = count === 0;
+      var saved = data.notice && data.notice.saved === profile.name;
+      bar.text.textContent = count === 0 ? (saved ? 'Saved' : 'No changes') : count === 1 ? '1 change not saved' : count + ' changes not saved';
+    }
+
+    function toggle(rows) {
+      var show = rows.some(function (index) { return draft.off.has(index); });
+      rows.forEach(function (index) { if (show) draft.off.delete(index); else draft.off.add(index); });
+      sync();
+    }
+
+    function checkbox(rows, label, tag) {
+      var input = h('input', { type: 'checkbox', 'aria-label': label, onchange: function () { toggle(rows); } });
+      boxes.push({ input: input, rows: rows, tag: tag });
+      return input;
+    }
+
+    function draw(nodes, path) {
+      return nodes.map(function (node, position) {
+        if (!node.c) {
+          return h('div', { class: 'node leaf' }, [h('label', {}, [
+            checkbox([node.i], node.k + ': ' + node.l),
+            h('span', { class: 'text' }, [h('span', { class: 'name', text: node.l })]),
+            h('span', { class: 'tag', text: node.k }),
+          ])]);
+        }
+        var key = profile.name + '/' + path + position;
+        var children = h('div', { class: 'children', hidden: folded[key] === true }, draw(node.c, path + position + '.'));
+        var fold = h('button', { type: 'button', class: 'fold', 'aria-expanded': folded[key] ? 'false' : 'true', 'aria-label': 'Show or hide the items in ' + node.l,
+          onclick: function () {
+            folded[key] = !folded[key];
+            children.hidden = folded[key];
+            fold.setAttribute('aria-expanded', folded[key] ? 'false' : 'true');
+          } });
+        var tag = h('span', { class: 'tag' });
+        return h('div', { class: 'branch' }, [
+          h('div', { class: 'node group' }, [fold, h('label', {}, [
+            checkbox(leaves(node, []), node.l, tag),
+            h('span', { class: 'text' }, [h('span', { class: 'name', text: node.l }), node.n ? h('span', { class: 'note', text: node.n }) : null]),
+            tag,
+          ])]),
+          children,
+        ]);
+      });
+    }
+
+    if (!profile.count) {
+      return [h('section', {}, [
+        h('h4', { text: 'Skills, tools and prompts' }),
+        h('p', { class: 'lead', text: 'This project has no skills, prompts or tools to hide yet.' }),
+      ])];
+    }
+    var footer = h('div', { class: 'savebar' });
+    var tree = h('div', { class: 'tree' }, draw(profile.tree, '').concat([footer]));
+    bar.save = h('button', { type: 'button', class: 'primary', text: 'Save', onclick: function () {
+      run('--save ' + profile.name + ' ' + profile.rev + ' ' + mask(profile.count, draft.off));
+    } });
+    bar.discard = h('button', { type: 'button', text: 'Discard', onclick: function () {
+      draft.off = new Set(profile.off);
+      sync();
+    } });
+    bar.text = h('span', { class: 'muted', role: 'status' });
+    var out = [h('section', {}, [
+      h('h4', { text: 'Skills, tools and prompts' }),
+      h('p', { class: 'lead', text: 'Checked items load as usual. Unchecked items are hidden while this profile is in use.' }),
+      tree,
+    ])];
+    footer.append(bar.text, h('div', { class: 'line' }, [bar.discard, bar.save]));
+    sync();
+    return out;
+  }
+
+  function detailView(profile) {
+    var name = profile.name;
+    var active = profile.name === data.active;
+    var inUse = active || profile.name === data.project;
+    var typedName = function () { return (renameTo[name] === undefined ? name : renameTo[name]).trim(); };
+    var canRename = function () { return !pending && !inUse && validName(typedName()) && typedName() !== name; };
+    var rename = function () {
+      if (!canRename()) return;
+      renamed[name] = typedName();
+      run('--rename ' + name + ' ' + typedName());
+    };
+    var renameButton = h('button', { type: 'button', disabled: !canRename(), text: 'Rename', onclick: rename });
+    var removal = confirming === name
+      ? h('div', { class: 'notice' }, [
+        h('div', { text: 'Delete ' + name + ' and all its files? Other projects may use it.' }),
+        h('div', { class: 'line' }, [
+          h('button', { type: 'button', class: 'danger', disabled: pending, text: 'Delete ' + name, onclick: function () { confirming = ''; run('--delete ' + name); } }),
+          h('button', { type: 'button', text: 'Cancel', onclick: function () { confirming = ''; render(); } }),
+        ]),
+      ])
+      : h('div', { class: 'line' }, [
+        h('button', { type: 'button', class: 'danger', disabled: pending || inUse, text: 'Delete profile', onclick: function () { confirming = name; render(); } }),
+      ]);
+    return [
+      h('section', {}, [
+        h('div', { class: 'head' }, [
+          h('div', { class: 'title' }, [
+            h('h2', { text: profile.name }),
+            active ? h('pc-status', { label: 'Active', tone: 'success' }) : null,
+          ]),
+          h('button', { type: 'button', class: active ? null : 'primary', disabled: pending, text: active ? 'Apply again' : 'Use this profile', onclick: function () { run(profile.name); } }),
+        ]),
+        active ? h('small', { text: 'Apply again loads saved changes into this session.' }) : null,
+      ]),
+    ].concat(notices(), profile.error ? [h('div', { class: 'notice error', text: profile.error })] : treeView(profile), [
+      h('div', { class: 'manage' }, [
+        h('section', {}, [
+          h('h4', { text: 'Rename' }),
+          h('div', { class: 'line' }, [
+            h('input', { type: 'text', value: renameTo[name] === undefined ? name : renameTo[name], 'aria-label': 'New name for ' + name, maxlength: 40, disabled: inUse, autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false',
+              oninput: function (event) {
+                renameTo[name] = event.target.value;
+                renameButton.disabled = !canRename();
+              }, onkeydown: onEnter(rename) }),
+            renameButton,
+          ]),
+        ]),
+        h('section', {}, [
+          h('h4', { text: 'Delete' }),
+          removal,
+          inUse ? h('small', { text: 'This project uses ' + name + '. Switch to another profile, or to none, before you rename or delete it.' }) : null,
+        ]),
+      ]),
+    ]);
+  }
+
+  function render() {
+    if (!data) return;
+    var top = document.documentElement.scrollTop;
+    // A renamed profile stays open under its new name; a deleted one gives way to the list.
+    var name = item;
+    for (var hops = 0; name && !profileOf(name) && hops < 20; hops++) name = renamed[name];
+    var open = name ? profileOf(name) : null;
+    app.replaceChildren.apply(app, (open ? detailView(open) : listView()).filter(Boolean));
+    // Errors show at the top: a new one may be off screen under a long list.
+    var shown = failure || (data.notice && data.notice !== seen && data.notice.tone === 'error' ? data.notice.text : '');
+    document.documentElement.scrollTop = shown && shown !== problem ? 0 : top;
+    problem = shown;
+  }
+
+  pichamber.onData(function (next) { data = next; render(); });
+  pichamber.onItem(function (next) {
+    if (item !== next) { confirming = ''; failure = ''; seen = data && data.notice; }
+    item = next;
+    render();
+  });
+})();
+</script>
