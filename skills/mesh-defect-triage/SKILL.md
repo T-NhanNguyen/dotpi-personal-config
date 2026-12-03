@@ -5,60 +5,40 @@ description: Triage geometry defects in image-to-3D meshes by matching the user'
 
 # Mesh Defect Triage
 
-Interpret the user's reference before diagnosing the mesh. A **recess** is a dent with mesh behind it. An **opening** is a marked sightline into or through a region where the user expects a surface. A fix to a nearby recess does not count as closing the opening.
+Start with the user's marked sightline. A **recess** is a dent with mesh behind it. An **opening** is a sightline into or through a region where the user expects a surface. Fixing a nearby recess does not close the opening.
 
-Uderstand whether the generator left that space empty during shape sampling or lost the surface during mesh decoding.
+Did shape sampling leave the space empty, or did mesh decoding lose the surface? Check later stages if the raw decode has the expected surface.
 
-Stay within the user's requested scope. If they ask for synthesis only, summarize the existing evidence and identify what remains unverified. Do not start diagnostics or run the workflow below without authorization.
+Stay within the requested scope. For synthesis only, summarize existing evidence and what remains unverified. Do not start diagnostics, repair, or replay without authorization for that work.
 
 ## Triage in order
 
-1. **Reproduce the marked sightline.** Use the user's exact view and contrast insert (for example, red and white). Hold the camera and insert fixed when comparing the export with the raw, geometry-only decoded mesh captured **before** surface rebuild, decimation, or texturing. Judge the marked spot, not a similar-looking nearby feature.
-2. **Locate the first affected stage.** If the opening is already visible in the raw decode, it predates surface rebuild, decimation, and texturing. Otherwise, compare intermediate outputs in pipeline order at the same view. Report the earliest stage where the defect is observed, and note any missing captures rather than assigning a cause to an unobserved stage. Inspect the marked geometry to distinguish an open boundary edge from a tunnel lined by a continuous surface or a gap between disjoint surfaces where a bridge is expected. Do not infer topology or cause from renders alone: a watertight result or a report of no open edges does not rule out a tunnel or a missing bridge between closed parts.
-3. **Verify the smallest local fix.** Work on a copy and leave decimation settings unchanged. Restore the expected surface at the marked spot rather than hiding the insert behind another part. Check the original view with the insert still in place, then check an adjacent angle to confirm the surface itself was restored.
-4. **Establish fast repeatability before changing the generator.** Hold inputs and settings fixed across quick runs. Use a faster proxy only if it reproduces the exact marked defect; if it does not, its results are not evidence about that defect. Treat the local fix as a one-asset repair, not proof that future generations will avoid the defect. Try generator changes only after the baseline is repeatable. Return to high fidelity once results are consistent, using the raw mesh's detail and visual fidelity as the quality target when appropriate.
+1. **Reproduce the marked sightline.** Match the exact view using surrounding landmarks if needed. Keep the camera, scale, and existing Quadsphere contrast marker (for example, red and white) fixed across comparisons. Confirm where the marker is visible in the marked view and adjacent views.
+2. **Check the saved artifacts.** Verify scale and orientation on the actual meshes before comparing them. Check vertex and face counts. Compare matched, untextured views to distinguish an empty decode from a nonempty decode with poor shape or topology. Do not use a broadly poor decode as the basis for a local repair.
+3. **Locate the first affected stage.** Compare the export with the raw, geometry-only decode captured before surface rebuild, decimation, or texturing. If the defect is in the raw decode, it predates those steps. Otherwise, compare intermediates in pipeline order. Attribute a defect to remeshing only if its input is clean at the marked spot and its output is affected. Report the earliest observed affected stage and any missing captures. Stop only the claim or branch that needs missing or incomparable evidence.
+4. **Diagnose the geometry.** Use sightlines to distinguish a through-hole from an exposed cavity or recess. Inspect exposed edges, boundary loops, and connectivity to distinguish an open boundary from a continuously lined tunnel or a missing bridge between separate closed parts. Renders alone do not establish topology; watertightness does not rule out a tunnel or missing bridge.
 
-## Do not trade consistency for one-case-fix
+## Keep one-asset fixes separate
 
-If the your approach to addressing an issue, like closing the opening the mesh where I marked marked, do not attempt to producce a watertight result as proof that the opening is gone at the cost of regressing the overall workflow production. The highest priority here is understanding our limitations and cut loss for a consistent model generation across various reference images of objects and styles. If the findings and tests yield significantly positive results for one object over another, like character vs props, this could be noted as a new configuration options, parameter, or notes for a different workflow.
+A local repair is not evidence that future generations will avoid the defect. Prefer consistent generation across objects and styles over watertightness in one case. If results differ for characters and props, document the limitation and consider settings or workflow notes specific to that asset class.
 
-## Defect Localization and Temporary Mesh Repair
+## Temporary mesh repair checklist
 
-**Objective:** Locate unintended surface openings, characterize their geometry, and apply localized, non-destructive temporary repairs.
+1. **Preserve the baseline.** Keep source files and generation and decimation settings unchanged. Work on a separate geometry-only copy without rerunning generation.
+2. **Fit the smallest connecting surface.** Follow the adjacent geometry and restore the expected surface instead of hiding the marker behind another part. Avoid global remeshing, re-decimation, and unrelated edits.
+3. **Join the repair to the copy.** Leave the baseline untouched for comparison.
+4. **Verify the repair.**
+   - Compare before and after with identical views, scale, and marker placement.
+   - Cast dense rays in the marked and neighboring views. Confirm they hit the restored surface where expected, with no new gaps or obstructions to adjacent features or intended openings.
+   - Check closure where expected, manifoldness, face orientation, and unintended intersections.
+   - Count changed triangles and confirm that changes stay local and preserve surrounding detail.
+   - If the asset needs a bake, check it on the actual repaired export in the intended workflow. Verify the export's coordinate frame, applied transforms, and face winding.
+5. **Refine and repeat if any check fails.** Do not accept partial marker coverage. Keep a passing repair separate and document the defect location, edit, and validation results.
 
-### 1. Establish Baseline
-- Align the saved mesh, raw decode, and original export at the same scale and orientation.
-- Preserve all source files and generation/decimation settings.
-- Use the existing marker (Quadsphere insert) as a visual reference.
+## When replaying a run
 
-### 2. Localize the Defect
-- Reconstruct the provided screenshot's viewpoint using surrounding geometric landmarks.
-- Render the baseline geometry from the reconstructed viewpoint and nearby angles.
-- Confirm marker visibility and identify the spatial boundaries of the opening.
-- Cross-reference the raw decode and original export to determine whether the defect predates decimation.
-
-### 3. Diagnose the Geometry
-- Perform sightline checks to distinguish a through-hole from an exposed cavity or surface depression.
-- Inspect mesh topology for exposed edges, boundary loops, and existing surface connectivity.
-- Determine the appropriate repair based on geometric evidence rather than visual appearance alone.
-
-### 4. Apply Temporary Repair
-- Work exclusively on a separate geometry-only copy.
-- Fit a minimal connecting surface across the identified opening, respecting adjacent geometry.
-- Avoid global remeshing, re-decimation, or unrelated surface modifications.
-- Join the repair to the copied mesh and retain the original as the baseline.
-
-### 5. Verify Repair
-- Compare before-and-after renders using identical viewpoints, scale, and marker placement.
-- Perform dense sightline checks across the original and neighboring viewing angles.
-- Confirm that adjacent features remain unobstructed.
-- Validate mesh closure, manifoldness, face orientation, and absence of unintended intersections.
-- Quantify changed triangles and confirm modifications remain localized.
-
-## 6. Iterate and Accept
-- If residual marker visibility or geometric inconsistencies remain, refine the repair and repeat verification.
-- Do not classify partial visual coverage as a successful repair.
-- Accept the temporary repair only when all verification criteria pass.
-- Retain the repaired mesh separately and document the defect location, repair method, and validation results.
-
-**Constraints:** No source overwrites, generation reruns, decimation changes, or unrelated geometry modifications.
+1. **Identify the baseline.** Record the code revision, hashes of inputs, checkpoints and artifacts, resolved settings and preprocessing, coordinate frame, cache identity and use, and execution device. Exact replay also needs the captured upstream state at the replay boundary; a matching seed or filename is not enough. Label mismatched or incomplete replays as different or unverified.
+2. **Retain the evidence.** Save and verify the upstream state, raw decode, and outputs bracketing the suspected stage outside disposable workspaces before downstream work can fail. Label each capture by run, stage, and status; distinguish raw evidence from transformed, welded, rebuilt, or decimated derivatives. A fallback is not evidence that a failed or bypassed stage passed. Record instrumentation that changes timing, cache state, or device.
+3. **Make the baseline repeatable.** Hold inputs and settings fixed on quick runs. Use a faster proxy only if it reproduces the marked hit/miss pattern on the same rays.
+4. **Compare a paired replay.** Change only the authorized factor. Hold captured boundary state fixed, including identical initial noise on shared coordinates where applicable.
+5. **Verify the result at full fidelity.** Use the raw mesh's detail as the quality target where appropriate. Change defaults only with separate authorization and representative results without regressions. Before automating repair, verify independent defect cases, unchanged clean inputs, and controls that should still fail.

@@ -50,7 +50,7 @@ function assertGeometry(records,data){
   assert(n.cx+graph.CARD.width<=data.bounds.x+data.bounds.width);
   assert(n.cy+graph.CARD.height<=data.bounds.y+data.bounds.height);
  }
- for(const e of data.edges)for(let i=0;i<=100;i++){
+ for(const e of [...data.edges,...data.fileOrderBranches])for(let i=0;i<=100;i++){
   const p=graph.pointOnCurve(e.curve,i/100);
   assert(p.x>=data.bounds.x-1&&p.x<=data.bounds.x+data.bounds.width+1);
   assert(p.y>=data.bounds.y-1&&p.y<=data.bounds.y+data.bounds.height+1);
@@ -105,4 +105,86 @@ test('forward, nested, multi-target, missing, self and cyclic reviews retain eve
  assert.deepEqual(plain(data.edges.map(({source,target})=>({source,target}))),valid);
  assert.deepEqual(plain(data.danglingEdges),edges.filter(e=>!byId.has(e.target)));
  assert.equal(data.sequence.length,data.main.length-1);
+});
+
+const pairs=edges=>plain(edges.map(({source,target})=>[source,target]));
+
+test('targeted deadends branch from the first usable support without reversing or adding arrows',()=>{
+ const records=[
+  {id:'x1',kind:'deadend'}, {id:'f1',kind:'finding'},
+  {id:'f2',kind:'finding'}, {id:'x2',kind:'deadend'},
+  {id:'r1',kind:'review'}, {id:'x3',kind:'deadend'}
+ ];
+ const edges=[['x1','absent'],['x1','x1'],['x1','f1'],['x1','f2'],['x1','f1'],['f1','x1'],['r1','x2'],['x3','absent']]
+  .map(([source,target])=>({source,target}));
+ const original=JSON.stringify({records,edges}),data=graph.layoutLive(records,edges);
+ assertGeometry(records,data);
+ assert.equal(JSON.stringify({records,edges}),original);
+ const [targeted,parent,,detached,review,missing]=data.nodes;
+ assert.equal(targeted.layoutParent,parent.id);
+ assert(!targeted.detached);
+ assert(targeted.y>parent.y,'targeted deadend leaves the spine beside its target');
+ assert(detached.detached&&missing.detached);
+ assert.equal(detached.layoutParent,null);
+ assert.equal(missing.layoutParent,null);
+ assert.equal(review.layoutParent,detached.id,'a review can still branch from a detached deadend');
+ assert.deepEqual(pairs(data.fileOrderBranches),[['f2','x2'],['r1','x3']]);
+ assert.deepEqual(pairs(data.sequence),[['f1','f2']]);
+ assert.deepEqual(pairs(data.edges),pairs(edges.filter(e=>e.target!=='absent')));
+ assert.deepEqual(pairs(data.danglingEdges),[['x1','absent'],['x3','absent']]);
+ const arrow=data.edges.find(e=>e.source==='x1'&&e.target==='f1');
+ for(const [time,node] of [[0,targeted],[1,parent]]){
+  const point=graph.pointOnCurve(arrow.curve,time);
+  assert(Math.hypot(point.x-node.x,point.y-node.y)<15,'branch arrow runs from deadend dot to supported dot');
+ }
+});
+
+test('unlinked deadends get a separate path from their immediate file-order predecessor',()=>{
+ // Shapes of pixal3d-ranx-rear-hole and pixal3d-texture-voxels-regression,
+ // reduced to each x1 and its neighboring spine records/unrelated support.
+ for(const [order,supports,branches] of [
+  [['f3','f4','f10','x1','f11'],[['f4','f3']],[['f10','x1']]],
+  [['f2','x1','f3'],[],[['f2','x1']]],
+  [['x1','x2','f1','x3','x4'],[],[['x1','x2'],['f1','x3'],['x3','x4']]],
+  [['x1','x2','x3'],[],[['x1','x2'],['x2','x3']]],
+  [['x1'],[],[]]
+ ]){
+  const records=order.map(id=>({id,kind:id.startsWith('x')?'deadend':'finding'}));
+  const data=graph.layoutLive(records,supports.map(([source,target])=>({source,target})));
+  assertGeometry(records,data);
+  const main=order.filter(id=>id.startsWith('f'));
+  assert.deepEqual(plain(data.main.map(n=>n.id)),main);
+  assert.deepEqual(pairs(data.sequence),main.slice(1).map((id,i)=>[main[i],id]));
+  assert.deepEqual(pairs(data.edges),supports);
+  assert.deepEqual(pairs(data.fileOrderBranches),branches);
+  for(const edge of data.fileOrderBranches){
+   assert.equal(graph.hits(edge.curve,data.nodes.map(graph.card),0),0,'file-order path avoids the cards');
+   for(const [time,id] of [[0,edge.source],[1,edge.target]]){
+    const point=graph.pointOnCurve(edge.curve,time),node=data.nodes.find(n=>n.id===id);
+    const dx=point.x-node.x,dy=point.y-node.y;
+    const ellipse=dx*dx/121+Math.min(dy*dy,(dy-4)**2)/49;
+    assert(Math.abs(ellipse-1)<.01,`${edge.source} → ${edge.target}: path clips to ${id}`);
+   }
+  }
+  data.nodes.forEach((node,i)=>{
+   if(i)assert(node.x>data.nodes[i-1].x,'detach near file-order neighbors');
+   if(node.kind!=='deadend')return;
+   assert(node.detached);
+   assert.equal(node.layoutParent,null);
+   assert(node.y>440-(node.x-110)*42/170,'dot visibly leaves the spine');
+  });
+ }
+});
+
+test('a mixed display cycle detaches the deadend rather than unbranching its review',()=>{
+ const records=[{id:'r1',kind:'review'},{id:'x1',kind:'deadend'}];
+ const edges=[{source:'r1',target:'x1'},{source:'x1',target:'r1'}];
+ const data=graph.layoutLive(records,edges);
+ assertGeometry(records,data);
+ assert.equal(data.nodes[0].layoutParent,'x1');
+ assert(data.nodes[1].detached);
+ assert.equal(data.nodes[1].layoutParent,null);
+ assert.equal(data.sequence.length,0);
+ assert.deepEqual(pairs(data.fileOrderBranches),[['r1','x1']]);
+ assert.deepEqual(pairs(data.edges),pairs(edges));
 });

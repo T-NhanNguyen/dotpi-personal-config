@@ -19,13 +19,15 @@ test('real pointer/keyboard menus, bounded viewport, readable graph and exact ed
  if(!real)t.diagnostic('Local real frontend-swap trace unavailable; real-dataset cases omitted.');
  const special=[...sample.slice(0,3)].map((r,i)=>({...r,id:'x'+i,body:i===0?'Long evidence paragraph. '.repeat(500):r.body,supports:i===0?['x1','x1','x0','missing']:i===1?['x0','x2']:[]}));
  const replies=[['d1','decision',[]],['r1','review',['d1']],['r2','review',['d1']],['r3','review',['r1']]].map(([id,kind,supports])=>({...sample[0],id,kind,title:'Thread '+id,body:'Body '+id,supports}));
+ const deadends=[['f1','finding',[]],['x1','deadend',[]],['f2','finding',['f1']],['x2','deadend',['f1','f2']]]
+  .map(([id,kind,supports])=>({...sample[0],id,kind,title:'Record '+id,body:'Body '+id,supports}));
  special[0].check={method:'read',output:'Long verification detail. '.repeat(100)};
  special[0].steps=[{action:'Inspect the bounded evidence pane',ref:'fixture:x0'}];
  special.forEach(row=>{row.failureClass='fixture-pattern';});
  const longVault='/fixture/'+('long-project-directory/'.repeat(18))+'vault';
- const datasets={sample,...(real?{real}:{}),special,replies};
+ const datasets={sample,...(real?{real}:{}),special,replies,deadends};
  const longTrace='a-very-long-trace-title-that-must-wrap-and-clamp-without-growing-the-four-complete-sidebar-rows';
- const choices=['sample',longTrace,'special','replies','later',...(real?['real']:[])];
+ const choices=['sample',longTrace,'special','replies','later','deadends',...(real?['real']:[])];
  const requests=[];
  let emptyVaults=false;
  const server=createServer(async(req,res)=>{
@@ -282,9 +284,26 @@ test('real pointer/keyboard menus, bounded viewport, readable graph and exact ed
    assert(check.selected.x>=check.graph.x && check.selected.right<=check.graph.right);
    const ids=new Set(datasets[trace].map(r=>r.id));
    assert.deepEqual(check.pairs,datasets[trace].flatMap(r=>(r.supports||[]).filter(id=>ids.has(id)).map(id=>[r.id,id])));
-   const targeted=datasets[trace].filter(r=>r.kind==='review'&&(r.supports||[]).some(id=>id!==r.id&&ids.has(id)));
-   assert.equal(check.sequence,datasets[trace].length-targeted.length-1);
+   const offMain=datasets[trace].filter(r=>r.kind==='deadend'||(r.kind==='review'&&(r.supports||[]).some(id=>id!==r.id&&ids.has(id))));
+   assert.equal(check.sequence,datasets[trace].length-offMain.length-1);
    assert(await evaluate(`[...document.querySelectorAll('.sequence-edge')].every(e=>e.getAttribute('stroke')==='#e96847'&&!e.hasAttribute('stroke-dasharray'))`),'main sequence is original solid orange');
+   if(trace==='deadends'){
+    assert.deepEqual(check.pairs,[['f2','f1'],['x2','f1'],['x2','f2']]);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.sequence-edge')].map(e=>[e.dataset.source,e.dataset.target])`),[['f1','f2']]);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.branch-node')].map(e=>[e.dataset.id,e.dataset.layoutParent])`),[['x2','f1']]);
+    const fileOrderLabel='File-order branch (not recorded support): f1 → x1';
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.file-order-edge')].map(e=>[e.dataset.source,e.dataset.target,e.getAttribute('stroke-dasharray'),e.getAttribute('marker-end'),e.getAttribute('aria-label'),e.querySelector('title').textContent])`),[['f1','x1','6 4','url(#fileOrderArrow)',fileOrderLabel,fileOrderLabel]]);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.detached-node')].map(e=>[e.dataset.id,e.dataset.layoutParent,e.querySelector('.detached-cue').firstChild.textContent,e.getAttribute('aria-label')])`),[['x1','','File-order branch','deadend x1: Record x1. File-order branch from f1 (not recorded support)']]);
+    assert(await evaluate(`document.querySelector('#dataCheckContent').textContent.includes('These dashed branches are not recorded support and are not counted below.')`));
+    await click('[data-step="f1"]');await click('#next');
+    assert.equal(await evaluate(`document.querySelector('.node.selected').dataset.id`),'x1','playback still includes detached records in file order');
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#dataCheckContent pre')].map(e=>e.textContent)`),['None','None'],'file-order branch is excluded from exact support pairs');
+    assert(await evaluate(`(()=>{const c=document.querySelector('.node.selected .detached-cue').getBoundingClientRect(),g=document.querySelector('#graph').getBoundingClientRect();return c.width>0&&c.height>0&&c.x>=g.x&&c.right<=g.right&&c.y>=g.y&&c.bottom<=g.bottom;})()`),'file-order branch cue is visible on selection');
+    await click('#timelineTab');
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('[data-row]')].map(e=>e.dataset.row)`),['f1','x1','f2','x2']);
+    await click('[data-row="x2"]');await click('#graphTab');
+    assert.equal(await evaluate(`document.querySelector('.node.selected').dataset.id`),'x2','timeline selection still resolves to the branch');
+   }
    if(trace==='real'){
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.branch-node')].map(e=>[e.dataset.id,e.dataset.layoutParent])`),[['r1','d1'],['r2','d1'],['r3','r1']]);
     assert(await evaluate(`[...document.querySelectorAll('.sequence-edge')].every(e=>!['r1','r2','r3'].includes(e.dataset.source)&&!['r1','r2','r3'].includes(e.dataset.target))`));
