@@ -39,8 +39,6 @@ export type PanelView = {
 	notice?: Notice;
 };
 
-let page: string | undefined;
-
 /**
  * Names the rows a page was drawn from. The page sends it back with a save, so
  * a save made from an older list is refused instead of hiding the wrong rows.
@@ -101,7 +99,7 @@ export async function publishPanel(
 		const error = "This project has too many resources to list here. Edit the profile with /profile in the Pi terminal.";
 		profiles = view.profiles.map((name) => ({ name, error }));
 	}
-	page ??= readFileSync(new URL("./panel.html", import.meta.url), "utf8");
+	const page = readFileSync(new URL("./panel.html", import.meta.url), "utf8");
 	await host.panel(ctx, {
 		id: PANEL_ID,
 		title: "Profiles",

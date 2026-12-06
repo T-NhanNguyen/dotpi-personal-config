@@ -67,7 +67,7 @@ export function groupResources(resources: Resource[]): Node {
 		for (const parent of item.parents) {
 			let branch = node.groups.get(parent.id);
 			if (!branch) {
-				branch = { parent, groups: new Map(), items: [], descendants: [], collapsed: false };
+				branch = { parent, groups: new Map(), items: [], descendants: [], collapsed: true };
 				node.groups.set(parent.id, branch);
 			}
 			branch.descendants.push(item);

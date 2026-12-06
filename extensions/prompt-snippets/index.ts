@@ -4,7 +4,7 @@
  * Snippets can come from the TypeScript prompt catalog or from Markdown
  * files with frontmatter in the `snippets/` directory next to this file.
  *
- * - Press alt+s or run /snippet (alias: /snippets) to open the toggle menu (space: toggle,
+ * - Press alt+shift+s or run /snippet (alias: /snippets) to open the toggle menu (space: toggle,
  *   tab: preview, enter: apply, esc: cancel). The menu is a bordered,
  *   scrollable view.
  * - Active snippets appear as a widget above the editor, with prepend and
@@ -420,7 +420,7 @@ export default function (pi: ExtensionAPI) {
 		if (active.length > 0) return { messages: event.messages };
 	});
 
-	pi.registerShortcut("alt+s", {
+	pi.registerShortcut("alt+shift+s", {
 		description: "Toggle prompt snippets",
 		handler: async (ctx) => {
 			await openMenu(ctx);

@@ -70,7 +70,7 @@
   var data = null;
   var item = null;
   var drafts = {};      // profile name -> { rev, off: Set of row indexes hidden in the profile }
-  var folded = {};      // "profile/path" -> true
+  var folded = {};      // "profile/path" -> true (groups start collapsed; false marks one expanded)
   var pending = false;  // a command is on its way
   var failure = '';     // why the last command did not run
   var newName = '';
@@ -259,12 +259,14 @@
           ])]);
         }
         var key = profile.name + '/' + path + position;
-        var children = h('div', { class: 'children', hidden: folded[key] === true }, draw(node.c, path + position + '.'));
-        var fold = h('button', { type: 'button', class: 'fold', 'aria-expanded': folded[key] ? 'false' : 'true', 'aria-label': 'Show or hide the items in ' + node.l,
+        var isFolded = folded[key] ?? true;
+        var children = h('div', { class: 'children', hidden: isFolded }, draw(node.c, path + position + '.'));
+        var fold = h('button', { type: 'button', class: 'fold', 'aria-expanded': isFolded ? 'false' : 'true', 'aria-label': 'Show or hide the items in ' + node.l,
           onclick: function () {
-            folded[key] = !folded[key];
-            children.hidden = folded[key];
-            fold.setAttribute('aria-expanded', folded[key] ? 'false' : 'true');
+            isFolded = !isFolded;
+            folded[key] = isFolded;
+            children.hidden = isFolded;
+            fold.setAttribute('aria-expanded', isFolded ? 'false' : 'true');
           } });
         var tag = h('span', { class: 'tag' });
         return h('div', { class: 'branch' }, [
