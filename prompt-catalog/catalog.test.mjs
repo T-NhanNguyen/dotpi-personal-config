@@ -25,7 +25,8 @@ const userText = (messages) => messages.filter(({ role }) => role === "user")
 
 // Use the actual Pi prompt, queue and context pipeline, stopping at the model transport.
 async function createOfflineSession(temp, loader, onRequest) {
-	const model = getModel("anthropic", "claude-sonnet-4-5");
+	const model = getModel("anthropic", "claude-sonnet-4-6");
+	assert(model, "The offline fixture needs the Anthropic Sonnet 4.6 model metadata");
 	const { session } = await createAgentSession({
 		cwd: temp, agentDir: temp, model, resourceLoader: loader, sessionManager: SessionManager.inMemory(temp),
 		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
@@ -360,8 +361,14 @@ test("catalog child uses its own settled tool selection, including the profile m
 		mkdirSync(profile, { recursive: true });
 		mkdirSync(profileExtensionDir, { recursive: true });
 		writeFileSync(join(profile, "package.json"), JSON.stringify({ name: "fixture-profile", pi: { extensions: [] } }));
-		for (const file of ["index.ts", "editor.ts", "provenance.ts", "storage.ts", "tool-availability.ts"]) {
+		for (const file of ["index.ts", "editor.ts", "panel.ts", "panel.html", "provenance.ts", "storage.ts", "tool-availability.ts"]) {
 			cpSync(new URL(`extensions/profiles/${file}`, repo), join(profileExtensionDir, file));
+		}
+		cpSync(new URL("extensions/shared-menu.ts", repo), join(profileExtensionDir, "..", "shared-menu.ts"));
+		const subagentExtensionDir = join(temp, "extensions", "subagent");
+		mkdirSync(subagentExtensionDir, { recursive: true });
+		for (const file of ["session-profiles.ts", "model-picker.ts", "agents.ts"]) {
+			cpSync(new URL(`extensions/subagent/${file}`, repo), join(subagentExtensionDir, file));
 		}
 		for (const mode of ["enabled", "profile-masked", "unavailable"]) {
 			writeFileSync(settingsFile, JSON.stringify({ packages: mode === "profile-masked"

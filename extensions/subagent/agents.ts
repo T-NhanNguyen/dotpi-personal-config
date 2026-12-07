@@ -58,7 +58,8 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			continue;
 		}
 
-		if (!frontmatter.name || !frontmatter.description) {
+		// Shelved: keep video-maker's saved settings, but don't expose or spawn it in any scope.
+		if (!frontmatter.name || !frontmatter.description || frontmatter.name === "video-maker") {
 			continue;
 		}
 

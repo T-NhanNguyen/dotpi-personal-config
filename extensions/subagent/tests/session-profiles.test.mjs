@@ -156,6 +156,53 @@ try {
   await fresh.run('subagent-profile', 'muse');
   await fresh.run('subagent-profile', 'clear');
   checked('clear returns to configured default', () => assert(fresh.effective().every(x => x.model === 'openai/gpt-6.2-sol')));
+  // Drive each rebuilt menu only after the previous operation has completed.
+  fs.writeFileSync(config, JSON.stringify({ version: 2, agents: {} }));
+  {
+    const menuRuntime = runtime();
+    const inputs = ['my-test', 'renamed-test'];
+    const selections = ['One model for all agents', 'openai', 'openai/gpt-6.2-sol', 'Delete renamed-test'];
+    menuRuntime.ctx.ui.input = async () => inputs.shift();
+    menuRuntime.ctx.ui.select = async (_question, options) => {
+      const next = selections.shift();
+      assert(options.includes(next), `Expected option ${next}`);
+      return next;
+    };
+    const runMenu = async (...steps) => {
+      menuRuntime.ctx.ui.custom = (factory) => new Promise((resolve) => {
+        const view = factory({ requestRender() {}, terminal: { rows: 24 } }, { fg: (_c, t) => t }, undefined, resolve);
+        const step = steps.shift();
+        assert(step, 'Unexpected menu');
+        step(view);
+      });
+      await menuRuntime.run('subagent-profile', '--config');
+      assert.equal(steps.length, 0, 'Expected every menu to open');
+    };
+    const close = (view) => view.handleInput('\x1b');
+    const saved = () => JSON.parse(fs.readFileSync(config, 'utf8')).profiles;
+    await runMenu((view) => view.handleInput('a'), close);
+    checked('--config add commits a profile and re-renders the menu', () => {
+      assert.equal(saved()['my-test'], 'openai/gpt-6.2-sol');
+    });
+    const applied = await menuRuntime.run('subagent-profile', 'my-test');
+    checked('added profile applies via the unchanged /subagent-profile path', () => {
+      assert.match(applied, /Session profile: my-test/);
+      assert(menuRuntime.effective().every((x) => x.model === 'openai/gpt-6.2-sol'));
+    });
+    await menuRuntime.run('subagent-profile', 'clear');
+    await runMenu((view) => view.handleInput('r'), close);
+    checked('--config rename commits', () => {
+      assert.equal(saved()['renamed-test'], 'openai/gpt-6.2-sol');
+      assert.equal(saved()['my-test'], undefined);
+    });
+    await runMenu((view) => view.handleInput('d'), close);
+    checked('--config delete commits after confirmation', () => assert.equal(saved(), undefined));
+    await runMenu((view) => {
+      view.handleInput('d');
+      close(view);
+    });
+    checked('--config cannot delete built-ins', () => assert.equal(saved(), undefined));
+  }
   // Fake child process captures actual arguments in all spawn modes.
   const factory = await jiti.import(path.join(root, 'index.ts'), { default: true });
   let tool;
@@ -176,36 +223,44 @@ try {
   checked('invalid marker fails visibly', () => assert.throws(() => a.effective(), /Invalid session profile/));
   await a.run('subagent-profile', 'clear');
   checked('clear recovers invalid marker', () => assert.doesNotThrow(() => a.effective()));
-  // The repository deliberately loads a tracked local fork instead of package code.
-  const local = await jiti.import(path.resolve(root, '../../.pi/extensions/subagent/model-picker.ts'));
-  const localConfig = local.preferencesPath();
-  const localBefore = fs.existsSync(localConfig) ? fs.readFileSync(localConfig, 'utf8') : undefined;
-  const localBaseline = local.applyModelPreferences(agents(), undefined, [], new Set());
-  const localManager = SessionManager.inMemory(temporary);
-  const localCtx = { ...a.ctx, sessionManager: localManager };
-  const localCommands = {};
-  local.registerModelPicker({ registerCommand: (name, value) => { localCommands[name] = value; }, appendEntry: (type, data) => localManager.appendCustomEntry(type, data) });
-  await localCommands['subagent-profile'].handler('muse', localCtx);
-  const localPrefs = local.effectivePreferences(localCtx, agents()).preferences;
-  checked('tracked project fork supports Muse with unchanged project thinking', () => {
-    const result = local.applyModelPreferences(agents(), localPrefs, models);
-    assert(result.every(x => x.model === 'openrouter/meta/muse-spark-1.3-contributor'));
-    assert.deepEqual(result.map(x => x.thinking), localBaseline.map(x => x.thinking));
-    assert.match(a.notices.at(-1).text, /Session profile: muse/);
-    assert.equal(fs.existsSync(localConfig) ? fs.readFileSync(localConfig, 'utf8') : undefined, localBefore);
-  });
-  const localFactory = await jiti.import(path.resolve(root, '../../.pi/extensions/subagent/index.ts'), { default: true });
-  let localTool;
-  localFactory({ registerCommand: () => {}, registerTool: x => { localTool = x; } });
-  const localResult = await localTool.execute('test', { agent: 'worker', task: 'test' }, undefined, undefined, localCtx);
-  checked('project fork spawn uses session profile', () => {
-    assert(!localResult.isError);
-    const args = JSON.parse(localResult.details.results[0].messages.at(-1).content[0].text);
-    assert.equal(args[args.indexOf('--model') + 1], 'openrouter/meta/muse-spark-1.3-contributor');
-    assert.equal(args[args.indexOf('--thinking') + 1], localBaseline.find(x => x.name === 'worker').thinking);
-  });
-  await localCommands['subagent-profile'].handler('clear', localCtx);
-  checked('project fork clear restores unchanged defaults', () => assert.deepEqual(local.applyModelPreferences(agents(), local.effectivePreferences(localCtx, agents()).preferences, [], new Set()), localBaseline));
+  // Some checkouts install a separate local fork; test it if installed.
+  const localDir = path.resolve(root, '../../.pi/extensions/subagent');
+  if (!fs.existsSync(localDir)) {
+    console.log('SKIP: optional .pi/extensions/subagent fork is not installed.');
+  } else {
+    await checkLocalFork();
+  }
+  async function checkLocalFork() {
+    const local = await jiti.import(path.join(localDir, 'model-picker.ts'));
+    const localConfig = local.preferencesPath();
+    const localBefore = fs.existsSync(localConfig) ? fs.readFileSync(localConfig, 'utf8') : undefined;
+    const localBaseline = local.applyModelPreferences(agents(), undefined, [], new Set());
+    const localManager = SessionManager.inMemory(temporary);
+    const localCtx = { ...a.ctx, sessionManager: localManager };
+    const localCommands = {};
+    local.registerModelPicker({ registerCommand: (name, value) => { localCommands[name] = value; }, appendEntry: (type, data) => localManager.appendCustomEntry(type, data) });
+    await localCommands['subagent-profile'].handler('muse', localCtx);
+    const localPrefs = local.effectivePreferences(localCtx, agents()).preferences;
+    checked('tracked project fork supports Muse with unchanged project thinking', () => {
+      const result = local.applyModelPreferences(agents(), localPrefs, models);
+      assert(result.every(x => x.model === 'openrouter/meta/muse-spark-1.3-contributor'));
+      assert.deepEqual(result.map(x => x.thinking), localBaseline.map(x => x.thinking));
+      assert.match(a.notices.at(-1).text, /Session profile: muse/);
+      assert.equal(fs.existsSync(localConfig) ? fs.readFileSync(localConfig, 'utf8') : undefined, localBefore);
+    });
+    const localFactory = await jiti.import(path.join(localDir, 'index.ts'), { default: true });
+    let localTool;
+    localFactory({ registerCommand: () => {}, registerTool: x => { localTool = x; } });
+    const localResult = await localTool.execute('test', { agent: 'worker', task: 'test' }, undefined, undefined, localCtx);
+    checked('project fork spawn uses session profile', () => {
+      assert(!localResult.isError);
+      const args = JSON.parse(localResult.details.results[0].messages.at(-1).content[0].text);
+      assert.equal(args[args.indexOf('--model') + 1], 'openrouter/meta/muse-spark-1.3-contributor');
+      assert.equal(args[args.indexOf('--thinking') + 1], localBaseline.find(x => x.name === 'worker').thinking);
+    });
+    await localCommands['subagent-profile'].handler('clear', localCtx);
+    checked('project fork clear restores unchanged defaults', () => assert.deepEqual(local.applyModelPreferences(agents(), local.effectivePreferences(localCtx, agents()).preferences, [], new Set()), localBaseline));
+  }
   console.log(`PASS: ${count} session profile checks (no provider requests).`);
 } finally {
   process.argv[1] = previousArgv;

@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { editProfile, pickProfile } from "./editor.js";
+import { applyMatchingSubagentProfile } from "../subagent/model-picker.js";
 import { filtersFromMask, publishPanel, revisionOf, showPanelCard, type Editable, type Notice, type PanelHost } from "./panel.js";
 import { toolParents, UNAVAILABLE } from "./provenance.js";
 import { registerProfileToolFilter } from "./tool-availability.ts";
@@ -289,7 +290,20 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			const ui = ctx.ui; // The command context may be invalidated even if reload fails.
-			ui.notify(`Profile: ${target ?? "none"}. Reloading.`, "info");
+			// Match the session's main-model provider against the subagent profiles and apply the match.
+			// A failure here must not undo the project profile switch.
+			let subagent: string | undefined;
+			const provider = ctx.model?.provider;
+			if (provider) {
+				try {
+					subagent = await applyMatchingSubagentProfile(pi, ctx, provider);
+					if (!subagent) ctx.ui.notify(`No usable subagent profile for provider '${provider}'; subagent choices unchanged.`, "info");
+				} catch (error) {
+					ctx.ui.notify(`Subagent profile not updated: ${error instanceof Error ? error.message : String(error)}`, "warning");
+					subagent = undefined;
+				}
+			}
+			ui.notify(`Profile: ${target ?? "none"}.${subagent ? ` Subagent: ${subagent}.` : ""} Reloading.`, "info");
 			try {
 				await ctx.reload(); // The new runtime publishes its own status in session_start.
 			} catch (error) {

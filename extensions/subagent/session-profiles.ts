@@ -76,7 +76,7 @@ const isResolvedModel = (value: unknown): value is Model<Api> =>
 	typeof (value as Model<Api>).id === "string" && typeof (value as Model<Api>).provider === "string";
 
 /** A literal model ID (including any colon) always wins over a thinking suffix. `:inherit` keeps the agent's own level. */
-function splitModelSpec(spec: string, models: Model<Api>[]): { target: string; thinking?: string; inherit?: boolean } {
+export function splitModelSpec(spec: string, models: Model<Api>[]): { target: string; thinking?: string; inherit?: boolean } {
 	if (models.some(candidate => candidate.id === spec || `${candidate.provider}/${candidate.id}` === spec)) return { target: spec };
 	const colon = spec.lastIndexOf(":");
 	if (colon <= 0) return { target: spec };
@@ -84,6 +84,27 @@ function splitModelSpec(spec: string, models: Model<Api>[]): { target: string; t
 	const target = spec.slice(0, colon);
 	if (suffix === "inherit") return { target, inherit: true };
 	return THINKING_LEVELS.includes(suffix) ? { target, thinking: suffix } : { target: spec };
+}
+
+export function formatProfileModelSpec(target: string, suffix: string | undefined, models: Model<Api>[]): string {
+	if (suffix === undefined) return target;
+	const spec = `${target}:${suffix}`;
+	if (splitModelSpec(spec, models).target !== target) throw new Error(`${spec} is already a literal model ID. Nothing changed.`);
+	return spec;
+}
+
+/** Replace model IDs in a map without changing any agent's thinking policy. */
+export function setAllProfileModels(definition: Record<string, string>, requested: string, models: Model<Api>[]): Record<string, string> {
+	const model = resolveProfileModel(requested, models);
+	const target = `${model.provider}/${model.id}`;
+	const levels = getSupportedThinkingLevels(model);
+	return Object.fromEntries(Object.entries(definition).map(([agent, spec]) => {
+		const { thinking, inherit } = splitModelSpec(spec, models);
+		if (thinking !== undefined && !levels.some(level => level === thinking)) {
+			throw new Error(`${agent}: ${target} does not support thinking '${thinking}'. No models changed.`);
+		}
+		return [agent, formatProfileModelSpec(target, inherit ? "inherit" : thinking, models)];
+	}));
 }
 
 /** An agent's saved level, else a real level in its model suffix. undefined means child defaults. */

@@ -26,7 +26,11 @@ Built-in profiles:
 
 - `/subagent-profile` lists profiles and the current selection.
 - `/subagent-profile clear` returns this session to configured defaults.
+- `/subagent-profile --config` opens the terminal editor. Press `e` on a user profile, then choose a provider and model. For per-agent entries, choose thinking separately; single-model profiles preserve each agent's thinking. In a per-agent map, **Set all** replaces the model on every row without changing thinking settings. The rows remain independent, so you can set exceptions afterward. Highlight an agent and press **`t`** to change only its thinking level without opening the model picker. Both profile menus wrap at the ends and keep your row selected when you return. Press `a` to create either a shared-model profile or a per-agent profile, or press `e` on a shared-model profile to convert it. Conversion keeps the shared model and inherits each agent's thinking.
+
+For a configured `omlx` provider, choose **Refresh from OMLX server…** in the model list to query the configured server's OpenAI-compatible `/models` endpoint. Models the server reports but Pi cannot use are marked **not available in Pi**; register or enable them in Pi before selecting them. The refresh does not edit `models.json`. **Enter model ID manually…** remains available if discovery fails and validates against the models already available in Pi.
 - `/subagent-model list` shows the effective model, thinking, and source.
+- `video-maker` is shelved in agent discovery: it cannot be listed or called by the subagent tool, but its saved settings are retained.
 
 Activation resolves the actual provider-qualified model ID from the available
 registry. It validates every explicit thinking level before writing anything.

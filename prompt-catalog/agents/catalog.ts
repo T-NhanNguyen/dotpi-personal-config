@@ -5,7 +5,6 @@ import testMeritGate from "./test-merit-gate.agent.ts";
 import testWriter from "./test-writer.agent.ts";
 import transcriptReview from "./transcript-review.agent.ts";
 import worker from "./worker.agent.ts";
-import workerAlt from "./worker-alt.agent.ts";
 
 export const agentCatalog = [
 	codeAuditor,
@@ -15,5 +14,4 @@ export const agentCatalog = [
 	testWriter,
 	transcriptReview,
 	worker,
-	workerAlt,
 ] as const;

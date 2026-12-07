@@ -19,7 +19,6 @@ Snippet mirrors carry the reserved `prompt-catalog-generated: "snippet-mirror-v1
 | [`test-writer.agent.ts`](agents/test-writer.agent.ts) | [`test-writer.ts`](sections/test-writer.ts) | `testWriterRole`, `testWriterScope`, `testWriterWorkflow`, `testWriterOutput` |
 | [`transcript-review.agent.ts`](agents/transcript-review.agent.ts) | [`transcript-review.ts`](sections/transcript-review.ts) | `transcriptReviewInstructions` |
 | [`worker.agent.ts`](agents/worker.agent.ts) | [`worker.ts`](sections/worker.ts) | `workerRole`, `workerResponsibilities`, `workerHandoff` |
-| [`worker-alt.agent.ts`](agents/worker-alt.agent.ts) | [`worker-alt.ts`](sections/worker-alt.ts) | `alternateWorkerRole`, `alternateWorkerResponsibilities`, `alternateWorkerHandoff` |
 
 ### Snippets
 
@@ -52,7 +51,7 @@ The former **Update to dotpi** snippet (`a12`) is now the native [`update-dotpi`
 | --- | --- | --- |
 | [`trace-record-policy.ts`](sections/trace-record-policy.ts) | `traceTriggersAndEvidence` | Embedded in `auditHandoff` and `workerHandoff` after the role's handoff instructions, and at the start of `exploreTracePolicy` before `exploreHandoff`. |
 
-The trace triggers and evidence paragraphs are identical across those three agents and form one policy. The following trace attribution, routing, and reporting paragraphs differ by role and stay local, as do test-writer and test-merit-gate's trace instructions. Worker and worker-alt keep their distinct handoffs intact rather than sharing bare headings or individual bullets.
+The trace triggers and evidence paragraphs are identical across those three agents and form one policy. The following trace attribution, routing, and reporting paragraphs differ by role and stay local, as do test-writer and test-merit-gate's trace instructions. Worker keeps its role-specific handoff.
 
 ## Profile gating at prompt delivery
 

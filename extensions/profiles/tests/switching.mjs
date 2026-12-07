@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 
 const sdkEntry = process.argv[2];
@@ -34,10 +35,18 @@ try {
 	for (const file of ["index.ts", "editor.ts", "panel.ts", "panel.html", "storage.ts", "provenance.ts", "tool-availability.ts"]) {
 		cpSync(new URL(`extensions/profiles/${file}`, repo), join(pkg, "extensions", "profiles", file));
 	}
-	cpSync(new URL("profiles", repo), join(pkg, "profiles"), {
-		recursive: true,
-		filter: (source) => basename(source) !== "filters.json",
-	});
+	cpSync(new URL("extensions/shared-menu.ts", repo), join(pkg, "extensions", "shared-menu.ts"));
+	mkdirSync(join(pkg, "extensions", "subagent"), { recursive: true });
+	for (const file of ["session-profiles.ts", "model-picker.ts", "agents.ts"]) {
+		cpSync(new URL(`extensions/subagent/${file}`, repo), join(pkg, "extensions", "subagent", file));
+	}
+	// Profile folders under profiles/ are local and gitignored; copy only the fixtures this test uses.
+	const repoProfiles = fileURLToPath(new URL("profiles", repo));
+	mkdirSync(join(pkg, "profiles"), { recursive: true });
+	for (const name of ["embedded", "webdev"]) {
+		const source = join(repoProfiles, name);
+		if (existsSync(source)) cpSync(source, join(pkg, "profiles", name), { recursive: true, filter: (path) => basename(path) !== "filters.json" });
+	}
 	for (const name of ["webdev", "embedded"]) {
 		const prompts = join(profilePath(name), "prompts");
 		mkdirSync(prompts, { recursive: true });
@@ -226,17 +235,25 @@ try {
 		(view) => { assert.match(view.render(90).join("\n"), /webdev \(active\)/); view.handleInput("e"); },
 		(view) => {
 			const targets = new Set(["Skill: inherited-skill", "Skill: local-example", "Tool: read", "Prompt: /inherited-prompt", "Prompt: /local-example"]);
-			const screen = () => view.render(130).join("\n");
-			const selected = () => view.render(130).find((row) => row.startsWith(">"));
+			const screen = () => view.render(200).join("\n");
+			const selected = () => view.render(200).find((row) => row.startsWith(">"));
 			const down = () => view.handleInput("\x1b[B");
+			const up = () => view.handleInput("\x1b[A");
 			assert.match(screen(), /Pi built-ins — Core harness tools; usually leave on/);
+			// Groups start collapsed: expand everything, then return to the top, like a user opening each branch.
+			for (let pass = 0; pass < 200 && view.render(200).join("\n").includes("▸"); pass++) {
+				const row = selected();
+				if (row?.includes("▸")) view.handleInput("\t");
+				else down();
+			}
+			for (let i = 0; i < 30; i++) up();
 			let sawPackage = false;
 			let sawExtension = false;
-			for (let i = 0; i < 45 && (targets.size || !sawPackage || !sawExtension); i++) {
+			for (let i = 0; i < 80 && (targets.size || !sawPackage || !sawExtension); i++) {
 				const row = selected();
-				if (row?.includes("▾ webdev (project package)")) {
+				if (row?.includes("webdev (project package)")) {
 					sawPackage = true;
-					view.handleInput("\t");
+					view.handleInput("\t"); // Fold
 					assert.match(selected(), /▸ webdev/);
 					assert.doesNotMatch(screen(), /Skill: web-accessibility/);
 					view.handleInput(" "); // A folded group still toggles all children.
@@ -244,12 +261,12 @@ try {
 					view.handleInput(" ");
 					assert.match(selected(), /\[x\] ▸ webdev/);
 					view.handleInput(" ");
-					view.handleInput("\t");
+					view.handleInput("\t"); // Expand back
 					down();
 					assert.match(selected(), /\[ \].*extensions[/\\]http-check\.ts \(extension\)/);
 					view.handleInput(" "); // Keep the tool, but not the skill or prompt.
 					assert.match(screen(), /\[~\] ▾ webdev \(project package\)/);
-				} else if (row?.includes("▾ tools (extension)")) {
+				} else if (row?.includes("tools (extension)")) {
 					sawExtension = true;
 					view.handleInput(" ");
 					down();
@@ -349,6 +366,13 @@ try {
 	ui.push(
 		(view) => view.handleInput("e"),
 		(view) => {
+			// Groups start collapsed; expand everything, return to the top, then walk to the filtered read tool.
+			for (let pass = 0; pass < 100 && view.render(90).join("\n").includes("▸"); pass++) {
+				const row = view.render(90).find((r) => r.startsWith(">"));
+				if (row?.includes("▸")) view.handleInput("\t");
+				else view.handleInput("j");
+			}
+			for (let i = 0; i < 30; i++) view.handleInput("\x1b[A");
 			for (let i = 0; i < 30; i++) {
 				if (view.render(90).some((row) => /^>\s+\[ \] Tool: read$/.test(row))) {
 					view.handleInput(" ");

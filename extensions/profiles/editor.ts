@@ -1,39 +1,11 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { Key, matchesKey } from "@earendil-works/pi-tui";
+import { list, type Menu } from "../shared-menu.js";
 import type { Parent } from "./provenance.js";
 import { GROUPS, type Filters, type Resource } from "./storage.js";
 
 type Context = ExtensionCommandContext;
 type Selection = { kind: "add" } | { kind: "switch" | "edit" | "rename" | "delete"; name: string };
-type Menu = { title: string; help: string; notice?: string; length: number; initial: number; row: (index: number) => string };
-
-function list<T>(ctx: Context, menu: Menu, onKey: (data: string, index: number, done: (result: T | undefined) => void) => void) {
-	return ctx.ui.custom<T | undefined>((tui, theme, _keys, done) => {
-		let selected = Math.max(0, menu.initial);
-		return {
-			invalidate() {},
-			render(width) {
-				const count = Math.max(1, Math.min(menu.length, 12, tui.terminal.rows - 8));
-				const start = Math.max(0, Math.min(selected - Math.floor(count / 2), menu.length - count));
-				const lines = [theme.fg("accent", menu.title)];
-				for (let i = start; i < Math.min(start + count, menu.length); i++) {
-					const text = `${i === selected ? ">" : " "} ${menu.row(i)}`;
-					lines.push(i === selected ? theme.fg("accent", text) : text);
-				}
-				if (menu.length > count) lines.push(theme.fg("dim", `${selected + 1}/${menu.length}`));
-				if (menu.notice) lines.push(theme.fg("warning", menu.notice));
-				lines.push(theme.fg("dim", menu.help));
-				return lines.map((line) => truncateToWidth(line, width));
-			},
-			handleInput(data) {
-				if (matchesKey(data, Key.up) || matchesKey(data, "k")) selected = Math.max(0, selected - 1);
-				else if (matchesKey(data, Key.down) || matchesKey(data, "j")) selected = Math.max(0, Math.min(menu.length - 1, selected + 1));
-				else onKey(data, selected, done);
-				tui.requestRender();
-			},
-		};
-	});
-}
 
 export function pickProfile(ctx: Context, names: string[], highlight: string | undefined, active: string | undefined) {
 	return list<Selection>(ctx, {

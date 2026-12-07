@@ -12,7 +12,7 @@ under this checkout's `profiles/` directory, which is ignored by Git. Fresh
 checkouts do not ship profiles such as `webdev` or `embedded`; existing local
 profiles stay in place. Leave them out of global settings if you want them to
 load only when selected.
-These profiles don't change `/model-profile` or `/subagent-profile`.
+Project profiles don't change `/model-profile`. Switching a project profile also applies the first usable subagent preset matching the current main model's provider. If none can run, the current subagent settings stay in place. Changing the main model by itself doesn't switch the subagent profile.
 
 ## Manage profiles in the terminal
 

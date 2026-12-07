@@ -2,14 +2,18 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getSupportedThinkingLevels, type Model, type Api } from "@earendil-works/pi-ai";
-import { getAgentDir, withFileMutationQueue, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, withFileMutationQueue, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { discoverAgents, type AgentConfig } from "./agents.ts";
-import { BUILTIN_PROFILES, PROFILE_ENTRY, createProfileMarker, readSessionProfile, type ProfileDefinition, type ProfileMarker } from "./session-profiles.ts";
+import { BUILTIN_PROFILES, PROFILE_ENTRY, createProfileMarker, readSessionProfile, resolveProfileModel, splitModelSpec, type ProfileDefinition, type ProfileMarker } from "./session-profiles.ts";
 
 export interface Preference { model: string | null; thinking?: string }
 type Preferences = Record<string, Preference>;
 const own = (object: object, key: string) => Object.prototype.hasOwnProperty.call(object, key);
-const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
+export const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
+export function filterModels(models: Model<Api>[], query: string): Model<Api>[] {
+	const words = query.toLowerCase().trim().split(/\s+/);
+	return models.filter(model => words.every(word => `${modelKey(model)} ${model.name}`.toLowerCase().includes(word)));
+}
 export const preferencesPath = () => path.join(getAgentDir(), "subagent-models.json");
 
 function normalizePreference(value: unknown): Preference {
@@ -76,35 +80,99 @@ export function agentModelArgs(agent: AgentConfig): string[] {
 	return args;
 }
 
+/** Atomically rewrite the raw settings file, preserving everything outside `agents`/`profiles`. */
+async function writeRaw(file: string, raw: Record<string, any>): Promise<void> {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const temporary = `${file}.${randomUUID()}.tmp`;
+	try {
+		fs.writeFileSync(temporary, `${JSON.stringify({ ...raw, version: 2 }, null, 2)}\n`, { mode: 0o600 });
+		fs.renameSync(temporary, file);
+	} finally {
+		fs.rmSync(temporary, { force: true });
+	}
+}
+
 export async function savePreference(name: string, value: Preference | string | null | undefined, file = preferencesPath()): Promise<void> {
 	await withFileMutationQueue(file, async () => {
 		const preferences = readPreferences(file);
 		if (value === undefined) delete preferences[name];
 		else preferences[name] = normalizePreference(value);
-		await fs.promises.mkdir(path.dirname(file), { recursive: true });
-		const temporary = `${file}.${randomUUID()}.tmp`;
-		try {
-			const config = readProfileDefinitions(file);
-			await fs.promises.writeFile(temporary, `${JSON.stringify({ ...config.raw, version: 2, agents: preferences }, null, 2)}\n`, { mode: 0o600 });
-			await fs.promises.rename(temporary, file);
-		} finally {
-			await fs.promises.rm(temporary, { force: true });
-		}
+		const config = readProfileDefinitions(file);
+		await writeRaw(file, { ...config.raw, agents: preferences });
 	});
 }
 
-function readProfileDefinitions(file = preferencesPath()) {
+/** User-defined profiles only. Built-ins live in source and are never written here. */
+export function userProfileNames(file = preferencesPath()): string[] {
+	return Object.keys(readProfileDefinitions(file).raw.profiles ?? {});
+}
+
+function validDefinition(definition: unknown) {
+	return (typeof definition === "string" && definition.trim().length > 0) ||
+		(typeof definition === "object" && definition !== null && !Array.isArray(definition) && Object.keys(definition).length > 0 &&
+			Object.values(definition as Record<string, unknown>).every((v) => typeof v === "string" && v.trim().length > 0));
+}
+
+function mutateProfiles(file: string, apply: (raw: Record<string, any>) => void): Promise<void> {
+	return withFileMutationQueue(file, async () => {
+		readPreferences(file); // Reject invalid agent settings before any write.
+		const { raw } = readProfileDefinitions(file);
+		apply(raw);
+		await writeRaw(file, { agents: {}, ...raw });
+	});
+}
+
+function validateNewProfileName(name: string) {
+	if (["clear", "list", "ls", "--config"].includes(name)) throw new Error(`Profile name "${name}" is reserved.`);
+	if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) throw new Error(`Invalid profile name "${name}". Use 1–40 lowercase letters, digits or dashes, starting with a letter or digit.`);
+}
+
+export function defineProfile(name: string, definition: ProfileDefinition, operation: "create" | "edit", file = preferencesPath()): Promise<void> {
+	if (operation === "create") validateNewProfileName(name);
+	if (!validDefinition(definition)) throw new Error(`Profile "${name}" must be provider/model-id or a map of agent names to provider/model-id[:thinking].`);
+	return mutateProfiles(file, (raw) => {
+		const profiles = { ...(raw.profiles ?? {}) };
+		if (operation === "create" && (own(profiles, name) || own(BUILTIN_PROFILES, name))) throw new Error(`Profile name "${name}" is already in use.`);
+		if (operation === "edit" && !own(profiles, name)) throw new Error(`No user profile named "${name}".`);
+		Object.defineProperty(profiles, name, { value: definition, enumerable: true, configurable: true, writable: true });
+		raw.profiles = profiles;
+	});
+}
+
+export function deleteProfile(name: string, file = preferencesPath()): Promise<void> {
+	return mutateProfiles(file, (raw) => {
+		const profiles = { ...(raw.profiles ?? {}) };
+		if (!own(profiles, name)) throw new Error(`No user profile named "${name}".`);
+		delete profiles[name];
+		raw.profiles = Object.keys(profiles).length ? profiles : undefined;
+		if (raw.defaultProfile === name) delete raw.defaultProfile;
+	});
+}
+
+export function renameProfile(name: string, next: string, file = preferencesPath()): Promise<void> {
+	validateNewProfileName(next);
+	return mutateProfiles(file, (raw) => {
+		const profiles = { ...(raw.profiles ?? {}) };
+		if (!own(profiles, name)) throw new Error(`No user profile named "${name}".`);
+		if (next === name) return;
+		if (own(profiles, next) || own(BUILTIN_PROFILES, next)) throw new Error(`Profile name "${next}" is already in use.`);
+		profiles[next] = profiles[name];
+		delete profiles[name];
+		raw.profiles = Object.keys(profiles).length ? profiles : undefined;
+		if (raw.defaultProfile === name) raw.defaultProfile = next;
+	});
+}
+
+export function readProfileDefinitions(file = preferencesPath()) {
 	let raw: Record<string, any> = {};
 	try { raw = JSON.parse(fs.readFileSync(file, "utf8")); }
 	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid subagent configuration structure");
 	const profiles = { ...BUILTIN_PROFILES };
 	if (raw.profiles !== undefined) {
 		if (!raw.profiles || typeof raw.profiles !== "object" || Array.isArray(raw.profiles)) throw new Error("Invalid profile definitions");
 		for (const [name, value] of Object.entries(raw.profiles)) {
-			const valid = (typeof value === "string" && value.trim().length > 0) ||
-				(typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length > 0 &&
-					Object.values(value as Record<string, unknown>).every((v) => typeof v === "string" && v.trim().length > 0));
-			if (!valid) throw new Error(`Profile ${name} must name a provider/model-id, or map agent names to provider/model-id[:thinking]`);
+			if (!validDefinition(value)) throw new Error(`Profile ${name} must name a provider/model-id, or map agent names to provider/model-id[:thinking]`);
 			Object.defineProperty(profiles, name, { value, enumerable: true, configurable: true });
 		}
 	}
@@ -112,6 +180,45 @@ function readProfileDefinitions(file = preferencesPath()) {
 		throw new Error("defaultProfile must name an existing profile");
 	}
 	return { raw, profiles, defaultProfile: raw.defaultProfile as string | undefined };
+}
+
+function profileBase(ctx: ExtensionContext, agents: AgentConfig[]) {
+	return applyModelPreferences(agents, effectivePreferences(ctx, agents).preferences, [], new Set());
+}
+
+/** Apply the first usable preset from the selected provider, without partial session writes. */
+export async function applyMatchingSubagentProfile(pi: ExtensionAPI, ctx: ExtensionContext, provider: string): Promise<string | undefined> {
+	const { profiles } = readProfileDefinitions();
+	await ctx.modelRegistry.refresh();
+	const agents = discoverAgents(ctx.cwd, "user").agents;
+	if (!agents.length) return;
+	const all = ctx.modelRegistry.getAll();
+	const available = ctx.modelRegistry.getAvailable();
+	const base = profileBase(ctx, agents);
+	for (const [name, definition] of Object.entries(profiles)) {
+		const specs = typeof definition === "string" ? [definition] : Object.values(definition);
+		let marker: ProfileMarker;
+		try {
+			if (!specs.every(spec => resolveProfileModel(splitModelSpec(spec, all).target, all).provider === provider)) continue;
+			marker = createProfileMarker(name, definition, base, available);
+			const assignments = Object.values(marker.assignments);
+			if (!assignments.length || !assignments.every(({ model }) => model.startsWith(`${provider}/`))) continue;
+		} catch { continue; } // This preset cannot run here; try the next one.
+		pi.appendEntry(PROFILE_ENTRY, marker);
+		return name;
+	}
+}
+
+/** Apply a session-only subagent profile and return the notice text. Throws on any failure. */
+export async function applySubagentProfile(pi: ExtensionAPI, ctx: ExtensionContext, name: string): Promise<string> {
+	const config = readProfileDefinitions();
+	if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown profile '${name}'. Use /subagent-profile to list profiles.`);
+	await ctx.modelRegistry.refresh();
+	const agents = discoverAgents(ctx.cwd, "user").agents;
+	if (!agents.length) throw new Error("No user agents found. Nothing changed.");
+	const marker = createProfileMarker(name, config.profiles[name], profileBase(ctx, agents), ctx.modelRegistry.getAvailable());
+	pi.appendEntry(PROFILE_ENTRY, marker);
+	return `Session profile: ${name}. Global choices unchanged. Applies to future user-agent runs only.\n${Object.entries(marker.assignments).map(([agent, p]) => `${agent}: ${p.model} | thinking: ${p.thinking ?? "child defaults"}`).join("\n")}\nProject agents and already-running children are unchanged.`;
 }
 
 /** Renders a string profile as-is and a per-agent map as a compact summary. */
@@ -148,6 +255,12 @@ export function registerModelPicker(pi: ExtensionAPI): void {
 	const profileCommand = async (args: string, ctx: ExtensionContext) => {
 		try {
 			const name = args.trim();
+			if (name === "--config") {
+				if (!ctx.hasUI) throw new Error("--config needs an interactive UI.");
+				const { openProfileConfig } = await import("./profile-editor.js");
+				await openProfileConfig(pi, ctx as ExtensionCommandContext);
+				return;
+			}
 			if (name === "clear") {
 				const marker: ProfileMarker = { version: 1, profile: null, assignments: {} };
 				pi.appendEntry(PROFILE_ENTRY, marker);
@@ -160,15 +273,7 @@ export function registerModelPicker(pi: ExtensionAPI): void {
 				output(ctx, `Current profile: ${active}\n${Object.entries(config.profiles).map(([n, definition]) => `${n}: ${describeProfileDefinition(definition)}`).join("\n")}\nUsage: /subagent-profile <name> | clear`);
 				return;
 			}
-			if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown profile '${name}'. Use /subagent-profile to list profiles.`);
-			await ctx.modelRegistry.refresh();
-			const agents = discoverAgents(ctx.cwd, "user").agents;
-			if (!agents.length) throw new Error("No user agents found. Nothing changed.");
-			const current = effectivePreferences(ctx, agents).preferences;
-			const base = applyModelPreferences(agents, current, [], new Set());
-			const marker = createProfileMarker(name, config.profiles[name], base, ctx.modelRegistry.getAvailable());
-			pi.appendEntry(PROFILE_ENTRY, marker);
-			output(ctx, `Session profile: ${name}. Global choices unchanged. Applies to future user-agent runs only.\n${Object.entries(marker.assignments).map(([agent, p]) => `${agent}: ${p.model} | thinking: ${p.thinking ?? "child defaults"}`).join("\n")}\nProject agents and already-running children are unchanged.`);
+			output(ctx, await applySubagentProfile(pi, ctx, name));
 		} catch (error) { output(ctx, `Subagent profile: ${error instanceof Error ? error.message : String(error)}`, true); }
 	};
 	pi.registerCommand("subagent-profile", { description: "Choose a session-only subagent profile, or clear it", handler: profileCommand });
@@ -273,8 +378,7 @@ export function registerModelPicker(pi: ExtensionAPI): void {
 				let query = "";
 				let preference: Preference | undefined;
 				while (true) {
-					const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-					const filtered = models.filter((model) => words.every((word) => `${modelKey(model)} ${model.name}`.toLowerCase().includes(word)));
+					const filtered = filterModels(models, query);
 					const keys = [...new Set(filtered.map(modelKey))].sort();
 					const selected = await ctx.ui.select(`${describeAgent(agent, preferences)}${query ? ` — filter: ${query}` : ""}`, [search, defaults, reset, ...keys]);
 					if (selected === undefined) return;
@@ -282,7 +386,7 @@ export function registerModelPicker(pi: ExtensionAPI): void {
 						const input = await ctx.ui.input("Filter by provider, model ID or name (blank shows all)", query);
 						if (input === undefined) return;
 						query = input.trim();
-						if (!models.some((model) => query.toLowerCase().split(/\s+/).filter(Boolean).every((word) => `${modelKey(model)} ${model.name}`.toLowerCase().includes(word)))) {
+						if (!filterModels(models, query).length) {
 							ctx.ui.notify("No matching models. Choose Search models to revise the filter.", "info");
 						}
 						continue;

@@ -66,16 +66,6 @@
       },
       "bodySha256": "3a76ee0696738b207c2ca27377fecd09da90f9606ddf6779cf8d5de40876071f"
     },
-    "worker-alt.md": {
-      "frontmatter": {
-        "name": "worker-alt",
-        "description": "Alternate-provider implementation agent for substantial delegated coding tasks when the primary worker model is rate-limited; same scope and constraints as worker",
-        "disabled": true,
-        "model": "deepseek/deepseek-v4-pro:medium",
-        "tools": "read, write, edit, bash, grep, find, ls"
-      },
-      "bodySha256": "59b971898b300431d7c07bd405e203e6c27b93c7cc223d581698f9a458e2d606"
-    },
     "worker.md": {
       "frontmatter": {
         "name": "worker",
