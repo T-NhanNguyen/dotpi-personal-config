@@ -56,9 +56,13 @@ test("all agent definitions and the shared reference preserve Pi-parsed metadata
 	execFileSync(process.execPath, [fileURLToPath(new URL("./build.mjs", import.meta.url)), "--check"], { stdio: "pipe" });
 	assert.deepEqual(markdownFiles("agents/"), Object.keys(baseline.agents));
 	for (const [filename, expected] of Object.entries(baseline.agents)) {
-		const { frontmatter, body } = parseFrontmatter(readFileSync(new URL(`agents/${filename}`, repo), "utf8"));
+		const agent = new URL(`agents/${filename}`, repo);
+		const { frontmatter, body } = parseFrontmatter(readFileSync(agent, "utf8"));
 		assert.deepEqual(frontmatter, expected.frontmatter, `${filename}: agent metadata`);
 		assert.equal(digest(body), expected.bodySha256, `${filename}: agent body`);
+		for (const reference of frontmatter.references ?? []) {
+			assert.doesNotThrow(() => readFileSync(new URL(reference, agent), "utf8"), `${filename}: unreadable reference ${reference}`);
+		}
 	}
 	assert.deepEqual(markdownFiles("agents/references/"), Object.keys(baseline.references));
 	for (const [filename, expected] of Object.entries(baseline.references)) {

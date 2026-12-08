@@ -153,6 +153,7 @@ try {
   checked('headless list shows definition/default and saved sources without writing', () => {
     assert.match(listed, /explore — old\/model \| thinking: child defaults \| source: definition\/default \(default\)/);
     assert.match(listed, /worker — p\/a \| thinking: child defaults \| source: saved override/);
+    assert.match(listed, /^documentation-reviewer — /m, 'model picker lists bundled agents too');
     assert.equal(fs.readFileSync(config, 'utf8'), beforeList);
   });
   const aliasList = await runHeadless(' ls ');
@@ -269,6 +270,17 @@ try {
       }
     });
   }
+  const bundled = await tool.execute('test', { agent: 'test-writer', task: 'test' }, undefined, undefined, ctx);
+  checked('tool can spawn a bundled agent with no user agent file or link', () => {
+    assert(!bundled.isError, JSON.stringify(bundled));
+    assert.equal(bundled.details.results[0].exitCode, 0);
+  });
+  fs.writeFileSync(path.join(temporary, 'agents', 'video-maker.md'), '---\nname: video-maker\ndescription: Shelved fixture\n---\nTest.');
+  const shelved = await tool.execute('test', { agent: 'video-maker', task: 'test' }, undefined, undefined, ctx);
+  checked('tool cannot spawn a shelved agent even when explicitly installed', () => {
+    assert(shelved.isError);
+    assert.match(shelved.details.results[0].stderr, /Unknown agent: "video-maker"/);
+  });
   await module.savePreference('explore', { model: 'p/restricted', thinking: 'low' });
   await assert.rejects(() => tool.execute('test', { agent: 'explore', task: 'test' }, undefined, undefined, ctx), /No automatic thinking escalation/);
   count++; console.log(`ok ${count}: invocation rejects stale incompatible preference before spawning`);

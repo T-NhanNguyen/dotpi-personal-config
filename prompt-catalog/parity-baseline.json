@@ -19,7 +19,7 @@
         "model": "openai/gpt-6.2-sol:medium",
         "tools": "read, write, edit, bash, grep, find, ls",
         "references": [
-          "../extensions/prompt-snippets/snippets/human-writing.md"
+          "../extensions/prompt-snippets/snippets/files-writing-style.md"
         ]
       },
       "bodySha256": "f7950312b35f54cc557ea60c6c1d49bfa0b2b2a72ba12246ad7fb82844381b80"

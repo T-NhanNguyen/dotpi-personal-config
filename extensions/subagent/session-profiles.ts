@@ -6,8 +6,9 @@ export const PROFILE_ENTRY = "subagent-profile";
 /**
  * A profile is either one model applied to every user agent, or a map of agent name to
  * a model spec (`provider/model` with an optional `:thinking` suffix). A string profile
- * preserves each agent's existing thinking; a map states thinking explicitly, so an entry
- * without a suffix means child thinking defaults.
+ * inherits each agent's base thinking, as do bare map entries and `:inherit`.
+ * `:default` leaves thinking to the child; a level suffix pins it. For inheritance,
+ * callers supply agent definitions with saved overrides, not another profile's assignments.
  */
 export type ProfileDefinition = string | Record<string, string>;
 export const BUILTIN_PROFILES: Record<string, ProfileDefinition> = {
@@ -25,9 +26,9 @@ export const BUILTIN_PROFILES: Record<string, ProfileDefinition> = {
 	kimi: {
 		"code-auditor": "kimi-coding/k3-256k:high",
 		"test-merit-gate": "kimi-coding/k3-256k:high",
-		"documentation-reviewer": "kimi-coding/kimi-for-coding",
-		"transcript-review": "kimi-coding/kimi-for-coding",
-		explore: "kimi-coding/kimi-for-coding",
+		"documentation-reviewer": "kimi-coding/kimi-for-coding:default",
+		"transcript-review": "kimi-coding/kimi-for-coding:default",
+		explore: "kimi-coding/kimi-for-coding:default",
 		"test-writer": "kimi-coding/kimi-for-coding:high",
 		worker: "kimi-coding/kimi-for-coding:high",
 	},
@@ -75,15 +76,16 @@ const isResolvedModel = (value: unknown): value is Model<Api> =>
 	typeof value === "object" && value !== null &&
 	typeof (value as Model<Api>).id === "string" && typeof (value as Model<Api>).provider === "string";
 
-/** A literal model ID (including any colon) always wins over a thinking suffix. `:inherit` keeps the agent's own level. */
-export function splitModelSpec(spec: string, models: Model<Api>[]): { target: string; thinking?: string; inherit?: boolean } {
+/** A literal model ID (including any colon) always wins over a thinking suffix. */
+export function splitModelSpec(spec: string, models: Model<Api>[]): { target: string; suffix?: string } {
 	if (models.some(candidate => candidate.id === spec || `${candidate.provider}/${candidate.id}` === spec)) return { target: spec };
 	const colon = spec.lastIndexOf(":");
 	if (colon <= 0) return { target: spec };
 	const suffix = spec.slice(colon + 1);
-	const target = spec.slice(0, colon);
-	if (suffix === "inherit") return { target, inherit: true };
-	return THINKING_LEVELS.includes(suffix) ? { target, thinking: suffix } : { target: spec };
+	if (suffix === "inherit" || suffix === "default" || THINKING_LEVELS.includes(suffix)) {
+		return { target: spec.slice(0, colon), suffix };
+	}
+	return { target: spec };
 }
 
 export function formatProfileModelSpec(target: string, suffix: string | undefined, models: Model<Api>[]): string {
@@ -99,11 +101,11 @@ export function setAllProfileModels(definition: Record<string, string>, requeste
 	const target = `${model.provider}/${model.id}`;
 	const levels = getSupportedThinkingLevels(model);
 	return Object.fromEntries(Object.entries(definition).map(([agent, spec]) => {
-		const { thinking, inherit } = splitModelSpec(spec, models);
-		if (thinking !== undefined && !levels.some(level => level === thinking)) {
-			throw new Error(`${agent}: ${target} does not support thinking '${thinking}'. No models changed.`);
+		const { suffix } = splitModelSpec(spec, models);
+		if (suffix !== undefined && THINKING_LEVELS.includes(suffix) && !levels.some(level => level === suffix)) {
+			throw new Error(`${agent}: ${target} does not support thinking '${suffix}'. No models changed.`);
 		}
-		return [agent, formatProfileModelSpec(target, inherit ? "inherit" : thinking, models)];
+		return [agent, formatProfileModelSpec(target, suffix, models)];
 	}));
 }
 
@@ -113,16 +115,19 @@ function inheritedThinking(agent: AgentConfig, models: Model<Api>[]): string | u
 	if (!agent.model) return undefined;
 	const literalModel = models.some(candidate => candidate.id === agent.model || `${candidate.provider}/${candidate.id}` === agent.model);
 	if (literalModel) return undefined;
-	const suffix = agent.model.slice(agent.model.lastIndexOf(":") + 1);
+	const colon = agent.model.lastIndexOf(":");
+	if (colon <= 0) return undefined;
+	const suffix = agent.model.slice(colon + 1);
 	return THINKING_LEVELS.includes(suffix) ? suffix : undefined;
 }
 
-/** Make a complete snapshot. String profiles preserve existing thinking; maps state it explicitly. */
+/** Resolve a snapshot using base agents for inherited thinking. */
 export function createProfileMarker(
 	profile: string,
 	definition: Model<Api> | ProfileDefinition,
 	agents: AgentConfig[],
 	models: Model<Api>[] = [],
+	knownModels = models,
 ): ProfileMarker {
 	const perAgent = typeof definition === "object" && !isResolvedModel(definition) ? definition : undefined;
 	const fixed = isResolvedModel(definition)
@@ -139,12 +144,14 @@ export function createProfileMarker(
 			const spec = perAgent[agent.name];
 			// Agents a map does not list keep their own saved or definition model.
 			if (spec === undefined) continue;
-			const parsed = splitModelSpec(spec, models);
-			model = resolveProfileModel(parsed.target, models);
-			thinking = parsed.inherit ? inheritedThinking(agent, models) : parsed.thinking;
+			// Even an unavailable literal ID must not be interpreted as a suffix.
+			const { target, suffix } = splitModelSpec(spec, knownModels);
+			model = resolveProfileModel(target, models);
+			if (suffix === undefined || suffix === "inherit") thinking = inheritedThinking(agent, knownModels);
+			else if (suffix !== "default") thinking = suffix;
 		} else {
 			model = fixed!;
-			thinking = inheritedThinking(agent, models);
+			thinking = inheritedThinking(agent, knownModels);
 		}
 		if (thinking !== undefined && !getSupportedThinkingLevels(model).some(level => level === thinking)) {
 			throw new Error(`${agent.name}: ${model.provider}/${model.id} does not support thinking '${thinking}'. No choices changed; thinking was not adjusted.`);

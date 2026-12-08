@@ -4,7 +4,10 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+
+const bundledAgentsDir = fileURLToPath(new URL("../../agents/", import.meta.url));
 
 export type AgentScope = "user" | "project" | "both";
 
@@ -26,7 +29,7 @@ export interface AgentDiscoveryResult {
 	projectAgentsDir: string | null;
 }
 
-function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
+function loadAgentsFromDir(dir: string, source: AgentConfig["source"], disabledNames?: Set<string>): AgentConfig[] {
 	const agents: AgentConfig[] = [];
 
 	if (!fs.existsSync(dir)) {
@@ -55,6 +58,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		const { frontmatter, body } = parseFrontmatter<Record<string, string> & { references?: unknown; disabled?: unknown }>(content);
 
 		if (frontmatter.disabled === true || frontmatter.disabled === "true") {
+			if (typeof frontmatter.name === "string" && frontmatter.name) disabledNames?.add(frontmatter.name);
 			continue;
 		}
 
@@ -110,21 +114,20 @@ function findNearestProjectAgentsDir(cwd: string): string | null {
 }
 
 export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryResult {
-	const userDir = path.join(getAgentDir(), "agents");
 	const projectAgentsDir = findNearestProjectAgentsDir(cwd);
-
-	const userAgents = scope === "project" ? [] : loadAgentsFromDir(userDir, "user");
-	const projectAgents = scope === "user" || !projectAgentsDir ? [] : loadAgentsFromDir(projectAgentsDir, "project");
-
 	const agentMap = new Map<string, AgentConfig>();
 
-	if (scope === "both") {
-		for (const agent of userAgents) agentMap.set(agent.name, agent);
-		for (const agent of projectAgents) agentMap.set(agent.name, agent);
-	} else if (scope === "user") {
-		for (const agent of userAgents) agentMap.set(agent.name, agent);
-	} else {
-		for (const agent of projectAgents) agentMap.set(agent.name, agent);
+	if (scope !== "project") {
+		const disabledNames = new Set<string>();
+		const userDir = path.join(getAgentDir(), "agents");
+		for (const agent of loadAgentsFromDir(userDir, "user", disabledNames)) agentMap.set(agent.name, agent);
+		// Bundled agents are user-scoped defaults, including for profiles and model overrides.
+		for (const agent of loadAgentsFromDir(bundledAgentsDir, "user")) {
+			if (!agentMap.has(agent.name) && !disabledNames.has(agent.name)) agentMap.set(agent.name, agent);
+		}
+	}
+	if (scope !== "user" && projectAgentsDir) {
+		for (const agent of loadAgentsFromDir(projectAgentsDir, "project")) agentMap.set(agent.name, agent);
 	}
 
 	return { agents: Array.from(agentMap.values()), projectAgentsDir };

@@ -5,15 +5,18 @@ Run `/reload` after installing or changing this extension.
 ## Session profiles
 
 Use `/subagent-profile muse` to switch all installed user agents in this session.
-For a single-model profile, each agent keeps its current explicit thinking level. A
-saved thinking preference wins over a level in the agent's `model:` suffix. Agents
-using child thinking defaults keep that behavior; their actual child-selected level
-is not known here. The command does not copy the parent session's thinking level.
+A single-model profile inherits thinking from each agent's saved override or,
+if there is no override, its definition. An override that uses child thinking
+defaults keeps that behavior; the actual child-selected level is not known here.
+Switching profiles does not inherit thinking from the previous session profile,
+the configured default profile, or the parent session.
 
-A profile can also be a per-agent map. Map entries state the model and thinking
-explicitly: `provider/model` for child thinking defaults, `provider/model:level`
-to pin a level, or `provider/model:inherit` to keep the agent's own saved level.
-Agents a map does not list keep their own saved or definition model.
+A profile can also be a per-agent map. `provider/model` and
+`provider/model:inherit` inherit thinking just like a single-model profile.
+`provider/model:level` pins a level, and `provider/model:default` leaves thinking
+up to child Pi. Bare map entries used to use child defaults; add `:default` to
+keep that behavior. Agents a map does not list keep their own saved or definition
+model.
 
 Built-in profiles:
 
@@ -26,7 +29,9 @@ Built-in profiles:
 
 - `/subagent-profile` lists profiles and the current selection.
 - `/subagent-profile clear` returns this session to configured defaults.
-- `/subagent-profile --config` opens the terminal editor. Press `e` on a user profile, then choose a provider and model. For per-agent entries, choose thinking separately; single-model profiles preserve each agent's thinking. In a per-agent map, **Set all** replaces the model on every row without changing thinking settings. The rows remain independent, so you can set exceptions afterward. Highlight an agent and press **`t`** to change only its thinking level without opening the model picker. Both profile menus wrap at the ends and keep your row selected when you return. Press `a` to create either a shared-model profile or a per-agent profile, or press `e` on a shared-model profile to convert it. Conversion keeps the shared model and inherits each agent's thinking.
+- `/subagent-profile --config` opens the terminal editor. Press `a` to create a profile, `c` to copy a user or built-in profile under a new name, or `e` to edit a user profile. Copying keeps the stored model specs and thinking policies, not the active session's resolved values. Built-ins are read-only; copy one to customize it.
+- In a per-agent map, **Set all** replaces every model without changing thinking policies. Highlight an agent and press `t` to change only its thinking policy. When editing a shared-model profile, conversion to a per-agent map keeps the shared model and uses `:inherit` on each row. Both profile menus wrap and keep your row selected when you return.
+- Saving an edit to an explicitly selected profile updates future runs in this session immediately. The editor validates the updated profile before saving it. Other sessions' snapshots and already-running agents are unchanged. Editing a different profile does not switch to it, and editing a configured default does not create a session selection.
 
 For a configured `omlx` provider, choose **Refresh from OMLX server…** in the model list to query the configured server's OpenAI-compatible `/models` endpoint. Models the server reports but Pi cannot use are marked **not available in Pi**; register or enable them in Pi before selecting them. The refresh does not edit `models.json`. **Enter model ID manually…** remains available if discovery fails and validates against the models already available in Pi.
 - `/subagent-model list` shows the effective model, thinking, and source.
@@ -54,8 +59,11 @@ blocks affected runs with explicit thinking rather than silently choosing a
 fallback. Reapply a supported profile or clear it. Newly installed agents not
 in a snapshot use their normal defaults until the profile is reapplied.
 
-Optional global configuration in `subagent-models.json` can define additional
-model-only profiles and a default for sessions without a selection:
+The editor works on a fresh GitHub install without links or changes to bundled
+agents. It saves user profiles in `subagent-models.json` in Pi's agent directory
+(`getAgentDir()`, which honors `PI_CODING_AGENT_DIR`). Local agent links are
+optional and must be set up manually. The file can also specify a default profile
+for sessions without a selection:
 
 ```json
 {
@@ -66,10 +74,9 @@ model-only profiles and a default for sessions without a selection:
 }
 ```
 
-A profile may instead map agent names to model specs. A `:thinking` suffix is
-split only when it is a real level and the whole string is not an existing model
-ID, so literal IDs containing colons survive. `:inherit` keeps the agent's saved
-level instead of pinning one:
+A profile may instead map agent names to model specs. A level, `:inherit`, or
+`:default` is recognized as a suffix only when the whole string is not a
+registered model ID. This preserves literal IDs containing colons:
 
 ```json
 {

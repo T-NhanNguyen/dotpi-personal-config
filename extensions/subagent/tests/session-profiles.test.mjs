@@ -32,11 +32,21 @@ const checked = (label, fn) => { fn(); console.log(`ok ${++count}: ${label}`); }
 try {
   const picker = await jiti.import(path.join(root, 'model-picker.ts'));
   const profiles = await jiti.import(path.join(root, 'session-profiles.ts'));
-  const { SessionManager } = await jiti.import(path.join(host, 'dist/index.js'));
+  const { SessionManager, parseFrontmatter } = await jiti.import(path.join(host, 'dist/index.js'));
   const { discoverAgents } = await jiti.import(path.join(root, 'agents.ts'));
-  fs.mkdirSync(path.join(temporary, 'agents'));
-  for (const [name, model] of [['explore', 'old/model:low'], ['worker', 'old/model:medium'], ['defaults', 'old/model']]) {
-    fs.writeFileSync(path.join(temporary, 'agents', `${name}.md`), `---\nname: ${name}\ndescription: Test\nmodel: ${model}\n---\nTest.\n`);
+  const agentsDir = path.join(temporary, 'agents');
+  fs.mkdirSync(agentsDir);
+  const fixtureModels = { explore: 'old/model:low', worker: 'old/model:medium', defaults: 'old/model' };
+  // Keep thinking and profile assertions independent of the shipped definitions.
+  const bundledDir = path.resolve(root, '../../agents');
+  for (const file of fs.readdirSync(bundledDir).filter(file => file.endsWith('.md'))) {
+    const { frontmatter: { name } } = parseFrontmatter(fs.readFileSync(path.join(bundledDir, file), 'utf8'));
+    if (name && !Object.hasOwn(fixtureModels, name)) {
+      fs.writeFileSync(path.join(agentsDir, `mask-${file}`), `---\nname: ${JSON.stringify(name)}\ndisabled: true\n---\n`);
+    }
+  }
+  for (const [name, model] of Object.entries(fixtureModels)) {
+    fs.writeFileSync(path.join(agentsDir, `${name}.md`), `---\nname: ${name}\ndescription: Test\nmodel: ${model}\n---\nTest.\n`);
   }
   const config = picker.preferencesPath();
   fs.writeFileSync(config, JSON.stringify({ version: 2, agents: { worker: { model: 'old/model', thinking: 'high' } } }));
@@ -148,14 +158,59 @@ try {
   try { await print.run('subagent-profile', 'muse'); } finally { process.stderr.write = oldWrite; }
   checked('headless command uses stderr without UI calls', () => assert.match(printed, /Session profile: muse/));
   // Profile definitions and default selection are optional, and legacy setters preserve them.
-  fs.writeFileSync(config, JSON.stringify({ version: 2, agents: {}, profiles: { fallback: 'openai/gpt-6.2-sol' }, defaultProfile: 'fallback' }));
+  const target = 'openai/gpt-6.2-sol';
+  const switchingProfiles = {
+    fallback: Object.fromEntries(Object.keys(fixtureModels).map(name => [name, `${target}:high`])),
+    outgoing: { worker: `${target}:off`, explore: `${target}:high`, defaults: `${target}:low` },
+    mixed: { worker: target, explore: target, defaults: `${target}:off` },
+    explicit: { worker: `${target}:default`, explore: `${target}:high` },
+    inherit: { worker: `${target}:inherit` },
+  };
+  fs.writeFileSync(config, JSON.stringify({ version: 2, agents: {}, profiles: switchingProfiles, defaultProfile: 'fallback' }));
   await picker.savePreference('worker', { model: 'old/model', thinking: 'medium' });
   checked('legacy setter preserves profile definitions/default', () => assert.equal(JSON.parse(fs.readFileSync(config)).defaultProfile, 'fallback'));
   const fresh = runtime();
-  checked('new session uses configured default profile', () => assert(fresh.effective().every(x => x.model === 'openai/gpt-6.2-sol')));
+  const levels = () => Object.fromEntries(fresh.effective().map(({ name, thinking }) => [name, thinking]));
+  checked('new session uses configured default profile', () => {
+    assert(fresh.effective().every(x => x.model === target));
+    assert.deepEqual(levels(), { worker: 'high', explore: 'high', defaults: 'high' });
+  });
   await fresh.run('subagent-profile', 'muse');
+  checked('legacy profile inherits saved/definition thinking, not configured default thinking', () => {
+    assert.deepEqual(levels(), { worker: 'medium', explore: 'low', defaults: undefined });
+  });
+  await fresh.run('subagent-profile', 'outgoing');
+  checked('outgoing session uses explicit levels', () => {
+    assert.deepEqual(levels(), { worker: 'off', explore: 'high', defaults: 'low' });
+  });
+  await fresh.run('subagent-profile', 'mixed');
+  checked('bare entries inherit saved and definition thinking, not the outgoing profile', () => {
+    assert.equal(profiles.readSessionProfile(fresh.ctx).profile, 'mixed');
+    assert.deepEqual(levels(), { worker: 'medium', explore: 'low', defaults: 'off' });
+  });
+  await fresh.run('subagent-profile', 'explicit');
+  checked('explicit child defaults omit CLI thinking while pinned levels are passed', () => {
+    const args = name => picker.agentModelArgs(fresh.effective().find(agent => agent.name === name));
+    assert.equal(profiles.readSessionProfile(fresh.ctx).profile, 'explicit');
+    assert.deepEqual(args('worker'), ['--model', target]);
+    assert.deepEqual(args('explore'), ['--model', target, '--thinking', 'high']);
+  });
+  await fresh.run('subagent-profile', 'muse');
+  checked('legacy profile also ignores an outgoing session profile', () => {
+    assert.deepEqual(levels(), { worker: 'medium', explore: 'low', defaults: undefined });
+  });
   await fresh.run('subagent-profile', 'clear');
-  checked('clear returns to configured default', () => assert(fresh.effective().every(x => x.model === 'openai/gpt-6.2-sol')));
+  checked('clear returns to configured default', () => {
+    assert(fresh.effective().every(x => x.model === target));
+    assert.deepEqual(levels(), { worker: 'high', explore: 'high', defaults: 'high' });
+    assert.equal(profiles.readSessionProfile(fresh.ctx), undefined);
+  });
+  await picker.savePreference('worker', null);
+  await fresh.run('subagent-profile', 'inherit');
+  checked('explicitly saved child defaults suppress the definition level for :inherit', () => {
+    assert.equal(profiles.readSessionProfile(fresh.ctx).profile, 'inherit');
+    assert.equal(levels().worker, undefined);
+  });
   // Drive each rebuilt menu only after the previous operation has completed.
   fs.writeFileSync(config, JSON.stringify({ version: 2, agents: {} }));
   {

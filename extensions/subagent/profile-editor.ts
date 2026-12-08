@@ -1,7 +1,7 @@
 import { Key, matchesKey } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { list, type Menu } from "../shared-menu.js";
-import { applySubagentProfile, deleteProfile, defineProfile, readProfileDefinitions, renameProfile, userProfileNames } from "./model-picker.js";
+import { applySubagentProfile, copyProfile, deleteProfile, defineProfile, readProfileDefinitions, renameProfile, saveProfileEdit } from "./model-picker.js";
 import { discoverAgents } from "./agents.js";
 import { BUILTIN_PROFILES, formatProfileModelSpec, readSessionProfile, resolveProfileModel, setAllProfileModels, splitModelSpec } from "./session-profiles.js";
 import { pickProfileModel, pickProfileThinking } from "./profile-model-picker.js";
@@ -9,8 +9,9 @@ import { pickProfileModel, pickProfileThinking } from "./profile-model-picker.js
 /**
  * Terminal config editor for subagent profiles: /subagent-profile --config.
  * Same menu shell and keys as the project-profile editor: ↑/↓ (k/j) move,
- * Enter applies, a adds, e edits, r renames, d deletes, Esc closes.
- * Built-ins are shown but not editable here. Changes commit immediately.
+ * Enter applies, a adds, c copies, e edits, r renames, d deletes, Esc closes.
+ * Built-ins can be used or copied. Edits refresh an explicitly selected profile
+ * in this session only.
  */
 const PER_AGENT = "Per-agent settings";
 const SHARED = "One model for all agents";
@@ -28,13 +29,14 @@ export async function openProfileConfig(pi: ExtensionAPI, ctx: ExtensionCommandC
 	let notice: string | undefined;
 	for (;;) {
 		const config = readProfileDefinitions();
-		const active = readSessionProfile(ctx)?.profile ?? config.defaultProfile;
-		const user = userProfileNames();
-		// Rows: user profiles (editable) followed by built-ins (info).
+		const sessionProfile = readSessionProfile(ctx)?.profile;
+		const active = sessionProfile ?? config.defaultProfile;
+		const user = Object.keys(config.raw.profiles ?? {});
+		// Rows: editable profiles followed by read-only built-ins.
 		const rows = [...user, ...Object.keys(BUILTIN_PROFILES).filter((name) => !user.includes(name))];
 		const menu: Menu = {
 			title: "Subagent profiles",
-			help: `↑/↓ move   Enter use   a add   e edit   r rename   d delete   Esc close${active ? `   (active: ${active})` : ""}`,
+			help: `↑/↓ move   Enter use   a add   c copy   e edit   r rename   d delete   Esc close${active ? `   (${sessionProfile ? "session" : "default"}: ${active})` : ""}`,
 			get notice() { return notice; },
 			length: rows.length,
 			initial: rows.indexOf(highlighted ?? active ?? ""),
@@ -42,16 +44,16 @@ export async function openProfileConfig(pi: ExtensionAPI, ctx: ExtensionCommandC
 			row: (index) => {
 				const name = rows[index];
 				const definition = config.profiles[name];
-				const builtin = name in BUILTIN_PROFILES && !user.includes(name);
 				const spec = typeof definition === "string" ? definition : `${Object.keys(definition).length} agents`;
-				return `${name === active ? "* " : ""}${name}${builtin ? " (built-in, edit in source)" : name === config.defaultProfile ? " (default)" : ""} — ${spec}`;
+				return `${name === active ? "* " : ""}${name}${builtin(name, user) ? " (built-in)" : ""}${name === config.defaultProfile ? " (default)" : ""} — ${spec}`;
 			},
 		};
-		const choice = await list<{ kind: "use" | "add" | "edit" | "rename" | "delete"; name?: string }>(ctx, menu, (data, index, done) => {
+		const choice = await list<{ kind: "use" | "add" | "copy" | "edit" | "rename" | "delete"; name: string }>(ctx, menu, (data, index, done) => {
 			const name = rows[index];
 			if (matchesKey(data, Key.escape)) { done(undefined); return; }
 			if (matchesKey(data, Key.enter)) { done({ kind: "use", name }); return; }
 			if (matchesKey(data, "a")) { done({ kind: "add", name }); return; }
+			if (matchesKey(data, "c")) { done({ kind: "copy", name }); return; }
 			if (builtin(name, user)) return;
 			if (matchesKey(data, "e")) { done({ kind: "edit", name }); return; }
 			if (matchesKey(data, "r")) { done({ kind: "rename", name }); return; }
@@ -62,7 +64,7 @@ export async function openProfileConfig(pi: ExtensionAPI, ctx: ExtensionCommandC
 		notice = undefined;
 		try {
 			if (choice.kind === "use") {
-				notice = (await applySubagentProfile(pi, ctx, choice.name!)).split("\n", 1)[0];
+				notice = (await applySubagentProfile(pi, ctx, choice.name)).split("\n", 1)[0];
 				continue; // stay open so the user can try another one
 			}
 			if (choice.kind === "add") {
@@ -77,44 +79,50 @@ export async function openProfileConfig(pi: ExtensionAPI, ctx: ExtensionCommandC
 				notice = `Created ${name}.`;
 				continue;
 			}
+			if (choice.kind === "copy") {
+				const name = (await ctx.ui.input(`Copy ${choice.name} as`, "e.g. cheap-review"))?.trim();
+				if (!name) continue;
+				await copyProfile(choice.name, name);
+				highlighted = name;
+				notice = `Copied ${choice.name} to ${name}.`;
+				continue;
+			}
 			if (choice.kind === "rename") {
-				assertNotActive(choice.name!, readSessionProfile(ctx)?.profile);
-				const next = (await ctx.ui.input(`Rename ${choice.name}`, choice.name!))?.trim();
+				assertNotActive(choice.name, readSessionProfile(ctx)?.profile);
+				const next = (await ctx.ui.input(`Rename ${choice.name}`, choice.name))?.trim();
 				if (!next) continue;
-				await renameProfile(choice.name!, next);
+				await renameProfile(choice.name, next);
 				highlighted = next;
 				notice = `Renamed ${choice.name} to ${next}.`;
 				continue;
 			}
 			if (choice.kind === "delete") {
-				assertNotActive(choice.name!, readSessionProfile(ctx)?.profile);
+				assertNotActive(choice.name, readSessionProfile(ctx)?.profile);
 				const remove = `Delete ${choice.name}`;
 				const answer = await ctx.ui.select(`Permanently delete ${choice.name}? Projects and defaults using it lose it.`, ["Cancel", remove]);
 				if (answer !== remove) continue;
-				await deleteProfile(choice.name!);
-				const index = rows.indexOf(choice.name!);
+				await deleteProfile(choice.name);
+				const index = rows.indexOf(choice.name);
 				highlighted = rows[index + 1] ?? rows[index - 1];
 				notice = `Deleted ${choice.name}.`;
 				continue;
 			}
 			if (choice.kind === "edit") {
-				const definition = readProfileDefinitions().profiles[choice.name!];
+				const definition = readProfileDefinitions().profiles[choice.name];
+				if (!definition) throw new Error(`No profile named "${choice.name}".`);
 				if (typeof definition === "string") {
 					const action = await ctx.ui.select(`Edit ${choice.name}`, ["Change shared model", CONVERT]);
 					if (action === CONVERT) {
 						const map = perAgentDefinition(ctx, definition);
-						await defineProfile(choice.name!, map, "edit");
-						await editMapProfile(ctx, choice.name!, map);
+						await saveProfileEdit(pi, ctx, choice.name, map);
+						await editMapProfile(pi, ctx, choice.name, map);
 					} else if (action === "Change shared model") {
 						const next = await pickProfileModel(ctx, `Model for ${choice.name}`, definition);
 						if (!next || next === definition) continue;
-						await defineProfile(choice.name!, next, "edit");
+						await saveProfileEdit(pi, ctx, choice.name, next);
 					} else continue;
-					notice = `Updated ${choice.name}.`;
-				} else {
-					await editMapProfile(ctx, choice.name!, definition as Record<string, string>);
-					notice = `Updated ${choice.name}.`;
-				}
+				} else if (!(await editMapProfile(pi, ctx, choice.name, definition))) continue;
+				notice = `Updated ${choice.name}.`;
 				continue;
 			}
 		} catch (error) {
@@ -125,12 +133,13 @@ export async function openProfileConfig(pi: ExtensionAPI, ctx: ExtensionCommandC
 
 function builtin(name: string, user: string[]) { return name in BUILTIN_PROFILES && !user.includes(name); }
 
-function assertNotActive(name: string, active: string | undefined) {
+function assertNotActive(name: string, active: string | null | undefined): void {
 	if (active === name) throw new Error(`Switch this session away from ${name} first, then delete or rename it.`);
 }
 
-async function editMapProfile(ctx: ExtensionCommandContext, name: string, definition: Record<string, string>): Promise<void> {
+async function editMapProfile(pi: ExtensionAPI, ctx: ExtensionCommandContext, name: string, definition: Record<string, string>): Promise<boolean> {
 	let highlighted = 0;
+	let changed = false;
 	for (;;) {
 		const entries = Object.entries(definition);
 		const menu: Menu = {
@@ -150,7 +159,7 @@ async function editMapProfile(ctx: ExtensionCommandContext, name: string, defini
 			if (matchesKey(data, Key.enter)) done({ index, thinkingOnly: false });
 			else if (index > 0 && matchesKey(data, "t")) done({ index, thinkingOnly: true });
 		});
-		if (!selection) return;
+		if (!selection) return changed;
 		const { index: selected, thinkingOnly } = selection;
 		highlighted = selected;
 		try {
@@ -173,8 +182,9 @@ async function editMapProfile(ctx: ExtensionCommandContext, name: string, defini
 				if (!next || next === spec) continue;
 				updated = { ...definition, [agent]: next };
 			}
-			await defineProfile(name, updated, "edit");
+			await saveProfileEdit(pi, ctx, name, updated);
 			definition = updated;
+			changed = true;
 		} catch (error) {
 			ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 		}

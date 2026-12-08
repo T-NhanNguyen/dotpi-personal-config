@@ -45,32 +45,24 @@ Local installs load in place, without copying files: edits here take effect
 after `/reload` in Pi. npm/git installs use copies managed by Pi rather than
 loading this working checkout.
 
-### Required: link the bundled subagent definitions
+### Bundled subagent discovery
 
-**Installing the package loads the subagent extension, but does not install its
-agent definitions.** Without this step, calls to bundled agents such as
-`explore`, `worker`, `documentation-reviewer`, or `code-auditor` fail with
-`Unknown agent` / `Available agents: none`.
+No links or migration are required for the bundled subagent extension. It
+reads the package's `agents/` directly, whether installed from a local checkout
+or managed by Pi. Bundled definitions fill gaps in
+`${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/agents` and count as user agents for
+model overrides and profiles. Existing directory or file symlinks still work
+without duplicate agents, and user definitions take precedence by frontmatter
+`name`. If you prefer links to definitions stored elsewhere, create those links
+manually; the extension never creates them. To hide a bundled agent, add a user
+definition with the same `name` and
+`disabled: true`. This does not hide project agents of the same name: project
+scope still only loads project definitions, and `both` still prefers them.
 
-Run once, using the absolute path of your checkout:
-
-```sh
-ln -s /path/to/dotpi-personal-config/agents ~/.pi/agent/agents
-```
-
-The extension looks for definitions in `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/agents`.
-The command above uses the default; if `PI_CODING_AGENT_DIR` is set, link into
-its `agents` directory instead. This symbolic link points that directory at
-the repo's `agents/`, without copying or moving files; edits to the definitions
-stay in sync. If your checkout is elsewhere, use its absolute `agents/` path
-instead. Keep the checkout in place or update the link if you move it.
-
-If the destination already exists, do not overwrite it: symlink the individual
-`.md` definitions to the source package instead. Linking either the directory
-or individual definitions lets reviewers resolve the definition's realpath
-back to the package and its snippets. If you copy definitions, preserve the
-relative paths to their declared references; an explicit package root does not
-override reference loading (see below).
+After a fresh GitHub install, use `/subagent-profile --config` to create, edit,
+or copy profiles without touching the managed package. The editor writes
+`subagent-models.json` in Pi's agent directory, honoring `PI_CODING_AGENT_DIR`
+(default: `~/.pi/agent`). See the [subagent profile guide](extensions/subagent/README.md#session-profiles).
 
 ## What loads
 
@@ -201,19 +193,19 @@ commit or push.
 
 | Agent | Work and required snippets |
 | --- | --- |
-| `documentation-reviewer` | Correct changed docs and READMEs against the implementation using preloaded `human-writing.md`, and validate affected docs. |
+| `documentation-reviewer` | Correct changed docs and READMEs against the implementation using preloaded `files-writing-style.md`, and validate affected docs. |
 | `code-auditor` | Correct implementation loose ends using preloaded `programming-guideline.md` and delegate relevant tests to `test-merit-gate`. Also read and apply `c-audit.md` on demand for C or genuinely C-compatible portions, not all C++ code. |
 
-The extension preloads `human-writing.md` for `documentation-reviewer` and
+The extension preloads `files-writing-style.md` for `documentation-reviewer` and
 `programming-guideline.md` for `code-auditor` fresh before each spawn using their
 `references:` declarations. Neither reviewer needs to re-read its preloaded
 snippet. Missing or unreadable references prevent spawn.
 
 For the on-demand `c-audit.md` read, use an explicit caller-supplied authoritative
-package root, or derive it from the installed definition's `realpath` under
-`${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/agents/`. The root is the parent of the
-resolved definition's `agents` directory. Snippets live under
-`<root>/extensions/prompt-snippets/snippets/`. If that root or the required
+package root, or derive it from the discovered definition's `realpath`. The
+root is the parent of the resolved definition's `agents` directory, whether it
+was found in the user agent directory or directly in the package. Snippets live
+under `<root>/extensions/prompt-snippets/snippets/`. If that root or the required
 on-demand guidance is unavailable, the auditor reports a blocker instead of
 using remembered guidance.
 
@@ -271,12 +263,10 @@ from the local installation.
   load, and Pi disambiguates the duplicate command as `snippets:1` and
   `snippets:2`. Drop the old entry so `/snippets` resolves to the package copy.
 - `agents/` is **not** a native Pi package resource type. The bundled subagent
-  extension discovers user agents from `<agent-dir>/agents` (normally
-  `~/.pi/agent/agents`, respecting `PI_CODING_AGENT_DIR`). Symlink the bundled
-  `agents/` directory or its files there to use them. If you copy definitions
-  instead, preserve their relative reference paths as described above. An
-  explicit authoritative package root only helps resolve on-demand guidance;
-  it does not override `references:` resolution.
+  extension provides the discovery described above. If you copy definitions,
+  preserve their relative reference paths. An explicit authoritative package root
+  only helps resolve on-demand guidance; it does not override `references:`
+  resolution.
 - The bundled `extensions/subagent/` fork loads automatically. Keep any other
   subagent extension disabled, or remove its package entry (for example,
   `pi-interactive-subagents` in `~/.pi/agent/settings.json`). Both extensions

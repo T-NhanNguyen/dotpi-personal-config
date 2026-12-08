@@ -2,7 +2,7 @@
 name: "documentation-reviewer"
 description: "Review, correct, and validate changed documentation against the writing snippet and actual implementation"
 model: "openai/gpt-6.2-sol:medium"
-references: ["../extensions/prompt-snippets/snippets/human-writing.md"]
+references: ["../extensions/prompt-snippets/snippets/files-writing-style.md"]
 tools: "read, write, edit, bash, grep, find, ls"
 ---
 

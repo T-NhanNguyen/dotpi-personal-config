@@ -6,7 +6,7 @@ import { formatProfileModelSpec, splitModelSpec } from "./session-profiles.js";
 const MANUAL = "Enter model ID manually…";
 const SEARCH = "Search models…";
 const REFRESH = "Refresh from OMLX server…";
-const INHERIT = "Keep agent's current thinking";
+const INHERIT = "Use agent's saved or definition thinking";
 const DEFAULT = "Use child thinking defaults";
 
 /** OMLX uses the OpenAI model listing endpoint; it does not publish Pi thinking metadata. */
@@ -55,9 +55,9 @@ export async function pickProfileModel(ctx: ExtensionContext, title: string, cur
 	}
 	const manual = async () => {
 		for (;;) {
-			const spec = (await ctx.ui.input(`${title}: provider/model-id${perAgent ? "[:thinking]" : ""}`, current))?.trim();
+			const spec = (await ctx.ui.input(`${title}: provider/model-id${perAgent ? "[:level|:inherit|:default]" : ""}`, current))?.trim();
 			if (!spec) return;
-			const { target, thinking, inherit } = perAgent ? splitModelSpec(spec, registry.getAll()) : { target: spec };
+			const { target, suffix } = perAgent ? splitModelSpec(spec, registry.getAll()) : { target: spec, suffix: undefined };
 			const exact = available.find(model => modelKey(model) === target);
 			const bare = available.filter(model => model.id === target);
 			const model = exact ?? (bare.length === 1 ? bare[0] : undefined);
@@ -65,11 +65,11 @@ export async function pickProfileModel(ctx: ExtensionContext, title: string, cur
 				ctx.ui.notify(`${target} is not uniquely available in Pi. Register or enable it before saving.`, "warning");
 				continue;
 			}
-			if (thinking && !getSupportedThinkingLevels(model).some(level => level === thinking)) {
-				ctx.ui.notify(`${modelKey(model)} does not support thinking '${thinking}'.`, "warning");
+			if (suffix !== undefined && suffix !== "inherit" && suffix !== "default" && !getSupportedThinkingLevels(model).some(level => level === suffix)) {
+				ctx.ui.notify(`${modelKey(model)} does not support thinking '${suffix}'.`, "warning");
 				continue;
 			}
-			return formatProfileModelSpec(modelKey(model), inherit ? "inherit" : thinking, registry.getAll());
+			return formatProfileModelSpec(modelKey(model), suffix, registry.getAll());
 		}
 	};
 	const provider = await ctx.ui.select(`${title}: choose provider`, [...providers, MANUAL]);
@@ -112,7 +112,7 @@ export async function pickProfileModel(ctx: ExtensionContext, title: string, cur
 			ctx.ui.notify("This model is not available in Pi. Add it to the OMLX provider in models.json (or enable it in your Pi provider configuration), then refresh.", "warning");
 			continue;
 		}
-		if (!perAgent) return modelKey(model); // Single-model profiles preserve each agent's thinking.
+		if (!perAgent) return modelKey(model); // Single-model profiles inherit each agent's base thinking.
 		const spec = await pickProfileThinking(ctx, model);
 		if (spec !== undefined) return spec;
 	}
@@ -121,7 +121,8 @@ export async function pickProfileModel(ctx: ExtensionContext, title: string, cur
 export async function pickProfileThinking(ctx: ExtensionContext, model: Model<Api>, target = modelKey(model)): Promise<string | undefined> {
 	const levels = getSupportedThinkingLevels(model);
 	const thinking = await ctx.ui.select(`${target}: thinking`, [INHERIT, DEFAULT, ...levels]);
-	if (thinking === DEFAULT) return target;
-	if (thinking === undefined || (thinking !== INHERIT && !levels.some(level => level === thinking))) return;
-	return formatProfileModelSpec(target, thinking === INHERIT ? "inherit" : thinking, ctx.modelRegistry.getAll());
+	if (thinking === undefined) return;
+	const suffix = thinking === DEFAULT ? "default" : thinking === INHERIT ? "inherit" : levels.find(level => level === thinking);
+	if (suffix === undefined) return;
+	return formatProfileModelSpec(target, suffix, ctx.modelRegistry.getAll());
 }
