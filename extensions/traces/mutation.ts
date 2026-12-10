@@ -52,13 +52,29 @@ export function reserveId(file: string, kind: Kind, records: TraceRecord[]): str
  let n = 1; while (used.has(`${prefix}${n}`)) n++;
  const id = `${prefix}${n}`; persistIds(file, [id]); return id;
 }
+/** Flush rejections that mean "this platform/filesystem cannot persist a directory entry". */
+const UNSUPPORTED_DIRECTORY_FLUSH = new Set(["EPERM", "EISDIR", "EINVAL"]);
+const unsupportedFlush = (error: unknown) =>
+ UNSUPPORTED_DIRECTORY_FLUSH.has((error as NodeJS.ErrnoException | undefined)?.code ?? "");
+/** Directory fsync is a POSIX durability guarantee only. Windows rejects the flush with
+ * EPERM (NTFS journals metadata itself), and some filesystems reject it too. An
+ * unsupported flush is best-effort: it must not fail the reservation, whose records are
+ * already flushed by the file fsync above and preserved by the ledger the lock protects.
+ */
+function persistDirectoryEntry(directory: string): void {
+ let fd: number;
+ try { fd = fs.openSync(directory, "r"); }
+ catch (error) { if (unsupportedFlush(error)) return; throw error; }
+ try { fs.fsyncSync(fd); }
+ catch (error) { if (!unsupportedFlush(error)) throw error; }
+ finally { fs.closeSync(fd); }
+}
 export function persistIds(file: string, ids: string[]): void {
  const fd = fs.openSync(`${file}.reserved-ids`, "a");
  try { fs.writeFileSync(fd, ids.map(id => JSON.stringify(id)).join("\n") + "\n"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
  // The first reservation also creates a directory entry. Persist it before any
  // destructive replacement can remove the only live copy of an identity.
- const directory = fs.openSync(path.dirname(file), "r");
- try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+ persistDirectoryEntry(path.dirname(file));
 }
 export function appendRecord(file: string, record: TraceRecord, raw: Buffer): void {
  fs.appendFileSync(file, `${raw.length && raw[raw.length - 1] !== 10 ? "\n" : ""}${JSON.stringify(record)}\n`, "utf8");

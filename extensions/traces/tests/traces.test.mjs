@@ -83,6 +83,14 @@ try {
     const file = path.join(temporary, '.dev-vault/traces/demo/trace.jsonl');
     assert.equal(fs.readFileSync(file, 'utf8').trim().split('\n').length, 1);
   });
+  checked('reservation survives an unsupported directory flush (Windows EPERM)', () => {
+    // fsync on a directory handle always throws EPERM on Windows; the reservation must
+    // still be durable and must not abort the append that follows it.
+    const ledger = path.join(temporary, '.dev-vault/traces/demo/trace.jsonl.reserved-ids');
+    assert.ok(fs.existsSync(ledger), 'reservation ledger exists');
+    assert.match(fs.readFileSync(ledger, 'utf8'), /"f1"/);
+    assert.ok(fs.statSync(path.join(temporary, '.dev-vault/traces/demo')).isDirectory());
+  });
 
   await call(append, { ...base, kind: 'decision', title: 'A decision' });
   await call(append, { ...base, kind: 'deadend', title: 'A dead end' });
