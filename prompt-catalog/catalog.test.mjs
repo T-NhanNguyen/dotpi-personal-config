@@ -3,12 +3,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { agentCatalog } from "./agents/catalog.ts";
 import { maskCatalogAgentPrompt, PRELOADED_REFERENCES_HEADING } from "./agent-prompts.ts";
 import { composeSections } from "./compose.ts";
+import { agentHandoff } from "./sections/agent-handoff.ts";
+import { toolGapHandoff, traceToolGaps } from "./sections/orchestration.ts";
 
 const host = process.env.PI_TEST_HOST;
 if (!host) throw new Error("Set PI_TEST_HOST to the installed @earendil-works/pi-coding-agent directory.");
@@ -71,6 +73,17 @@ test("all agent definitions and the shared reference preserve Pi-parsed metadata
 	}
 });
 
+test("every bundled agent delivers one shared handoff, with or without tracing", () => {
+	for (const { name, sections } of agentCatalog) {
+		const full = composeSections(sections);
+		const masked = maskCatalogAgentPrompt(name, full);
+		for (const body of [full, masked]) {
+			assert.ok(body.endsWith(`\n\n${agentHandoff}`), name);
+			assert.equal(body.indexOf(agentHandoff), body.lastIndexOf(agentHandoff), name);
+		}
+	}
+});
+
 test("update-dotpi is discoverable from an unrelated project as a portable native skill", () => {
 	const temp = mkdtempSync(join(tmpdir(), "pi-update-dotpi-skill-"));
 	try {
@@ -129,7 +142,12 @@ test("Pi compiles the snippet catalog and preserves the remaining 12 snippet cod
 		for (const [code, expected] of Object.entries(baseline.snippetMessages)) {
 			await command(code, ctx);
 			assert.match(notices.pop(), new RegExp(`^Enabled for the next prompt: ${code} `));
-			assert.equal(digest(await submit()), expected, `${code}: projected message`);
+			const projected = await submit();
+			assert.equal(digest(projected), expected, `${code}: projected message`);
+			if (code === "a1") {
+				assert.ok(projected.includes(toolGapHandoff));
+				assert.ok(projected.includes(traceToolGaps.traceText));
+			}
 			assert.equal(await submit(), "Check this.", `${code} should reset after one message`);
 			assert.ok(requests.at(-1).every((text) => text === "Check this."), `${code} should not be saved in history`);
 		}
@@ -139,7 +157,9 @@ test("Pi compiles the snippet catalog and preserves the remaining 12 snippet cod
 		assert(session.getActiveToolNames().includes("trace_query"));
 		const masked = await submit();
 		assert.match(masked, /Verify critical facts/);
-		assert.doesNotMatch(masked, /trace id|read the trace|outline\/get\/evidence/);
+		assert.match(masked, /send test design and test\/evidence audit to `test-lead`/);
+		assert.ok(masked.includes(toolGapHandoff), "forwarding must survive without trace_append");
+		assert.doesNotMatch(masked, /trace id|read the trace|outline\/get\/evidence|trace_append/);
 		await command("a2", ctx);
 		const seed = await submit();
 		assert.match(seed, /what would change our mind\./);
@@ -395,7 +415,7 @@ test("catalog child uses its own settled tool selection, including the profile m
 			await loader.reload();
 			const { extensions, errors } = loader.getExtensions();
 			assert.deepEqual(errors, []);
-			const adapter = extensions.findIndex(({ path }) => path.endsWith("/catalog-child.ts"));
+			const adapter = extensions.findIndex(({ path }) => basename(path) === "catalog-child.ts");
 			const profileExtension = extensions.findIndex(({ commands }) => commands.has("profile"));
 			assert(adapter >= 0 && adapter < profileExtension, "exercise the adapter before profile pruning");
 			const { session } = await createAgentSession({ cwd, agentDir, settingsManager, resourceLoader: loader, sessionManager: SessionManager.inMemory() });

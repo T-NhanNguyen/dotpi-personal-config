@@ -10,7 +10,7 @@
           "../extensions/prompt-snippets/snippets/programming-guideline.md"
         ]
       },
-      "bodySha256": "f49387ec66cabd232f39cc0109fbd301a5e0fdee10d57632abed73c1f1f5546f"
+      "bodySha256": "7381fd1b8bb07c788c4910b23cfe3d2e1cec1dce654d19db96d4518a97ff43ac"
     },
     "documentation-reviewer.md": {
       "frontmatter": {
@@ -22,7 +22,7 @@
           "../extensions/prompt-snippets/snippets/files-writing-style.md"
         ]
       },
-      "bodySha256": "f7950312b35f54cc557ea60c6c1d49bfa0b2b2a72ba12246ad7fb82844381b80"
+      "bodySha256": "0b8fa78b5c3d77d6e3d8d87e3338270cd07d6ec919ee371e5be6589d0e71c016"
     },
     "explore.md": {
       "frontmatter": {
@@ -31,31 +31,31 @@
         "model": "openai/gpt-6.2-sol:low",
         "tools": "read, grep, find, ls, bash, trace_append"
       },
-      "bodySha256": "77649dfeab9a1a51239b033c613713abd13665f39dc95ac4270d6d576c9ecc60"
+      "bodySha256": "c0be08097fa14618e515384da89da54e9b235993ebc76e1192c890ca6e4b13c9"
     },
-    "test-merit-gate.md": {
+    "test-lead.md": {
       "frontmatter": {
-        "name": "test-merit-gate",
-        "description": "Test lead that owns the test context, adjudicates plans, runs tests, and commands test-writer when new tests are needed",
+        "name": "test-lead",
+        "description": "Own test design and adjudication, audit tests and evidence, run tests, and direct test-writer as needed",
         "model": "openai/gpt-6.2-sol:medium",
         "tools": "read, write, edit, bash, grep, find, ls, subagent, trace_append",
         "references": [
           "references/test-integrity.md"
         ]
       },
-      "bodySha256": "3fbec097c629c49c28257cbb04b2008254acbc884f72f06b46923ca6297b3a09"
+      "bodySha256": "bcb3d2df7ea16c8b09813a29c60f91c96bcb91e3bbf26cf479d7f7d81fd2ed30"
     },
     "test-writer.md": {
       "frontmatter": {
         "name": "test-writer",
-        "description": "Design intent-bound test plans for test-merit-gate or the orchestrator, sized to the brief and budget",
+        "description": "Design intent-bound test plans for test-lead or the orchestrator, sized to the brief and budget",
         "model": "openai/gpt-6.2-sol:medium",
         "tools": "read, grep, find, ls, bash, trace_append",
         "references": [
           "references/test-integrity.md"
         ]
       },
-      "bodySha256": "3837a92a746b728afb833172db43c235e4221c40d6690f9c034cd31c28eb06ad"
+      "bodySha256": "d86350f4c3d920278952831b4afd505b7540c12c1fa1020bcc492ff5888eade0"
     },
     "transcript-review.md": {
       "frontmatter": {
@@ -64,7 +64,7 @@
         "model": "deepseek/deepseek-flash:low",
         "tools": "youtube_transcript, read, edit, bash"
       },
-      "bodySha256": "3a76ee0696738b207c2ca27377fecd09da90f9606ddf6779cf8d5de40876071f"
+      "bodySha256": "5c8a4284438167e0a92f29b4b1ca24e84444b162c6ace232967d2ffcb5ba093a"
     },
     "worker.md": {
       "frontmatter": {
@@ -77,14 +77,14 @@
           "../extensions/prompt-snippets/snippets/embedded-debug-swo-itm.md"
         ]
       },
-      "bodySha256": "02cdc05ecb5f51aeeee2ef00c963a12d0df92151313c4ac5e20935b9d1cb9f59"
+      "bodySha256": "2487895858cac87cb2c45009f4f521656fbacd61f2bd1005eb2de30a802ed905"
     }
   },
   "references": {
     "test-integrity.md": "cf992752029fb1a4b27202437fee99e724816f45a78816caf8db031d6edba5b9"
   },
   "snippetMessages": {
-    "a1": "09cefbb27c4bd4a2658ccb510221b6f6d80d08e304b1bc4a3bbddb6a532640ac",
+    "a1": "48d8e00b03a4d2fde532a7b38903b6643f416539e7bc834d5c700b2a51db5cd2",
     "a2": "6dcc6267e21a8d67fe778aa125527962f5ee653dbc19f0e96001bfec265f2323",
     "a3": "74762a9baa9ea1209dbe852a38cac7acff29eb195566cfb60469e016a7a6d01d",
     "a4": "25debfcf90df8aa9f2e159cead5f1b95417b5c8f9df2ff20f0e4a2ead14a3d66",

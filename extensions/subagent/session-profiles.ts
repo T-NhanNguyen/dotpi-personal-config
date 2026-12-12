@@ -16,7 +16,7 @@ export const BUILTIN_PROFILES: Record<string, ProfileDefinition> = {
 	gpt: "openai/gpt-6.2-sol",
 	deepseek: {
 		"code-auditor": "deepseek/deepseek-v4-pro:high",
-		"test-merit-gate": "deepseek/deepseek-v4-pro:high",
+		"test-lead": "deepseek/deepseek-v4-pro:high",
 		explore: "deepseek/deepseek-flash:inherit",
 		worker: "deepseek/deepseek-flash:inherit",
 		"documentation-reviewer": "deepseek/deepseek-flash:inherit",
@@ -25,7 +25,7 @@ export const BUILTIN_PROFILES: Record<string, ProfileDefinition> = {
 	},
 	kimi: {
 		"code-auditor": "kimi-coding/k3-256k:high",
-		"test-merit-gate": "kimi-coding/k3-256k:high",
+		"test-lead": "kimi-coding/k3-256k:high",
 		"documentation-reviewer": "kimi-coding/kimi-for-coding:default",
 		"transcript-review": "kimi-coding/kimi-for-coding:default",
 		explore: "kimi-coding/kimi-for-coding:default",

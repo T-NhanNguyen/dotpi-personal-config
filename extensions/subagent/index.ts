@@ -4,10 +4,11 @@
  * Spawns a separate `pi` process for each subagent invocation,
  * giving it an isolated context window.
  *
- * Supports three modes:
+ * Supports four modes:
  *   - Single: { agent: "name", task: "..." }
  *   - Parallel: { tasks: [{ agent: "name", task: "..." }, ...] }
  *   - Chain: { chain: [{ agent: "name", task: "... {previous} ..." }, ...] }
+ *   - Parallel edits: { edits: [{ agent, task, owns, forbidden }, ...] }
  *
  * Uses JSON mode to capture structured output from subagents.
  */
@@ -26,12 +27,16 @@ import {
 	getAgentDir,
 	getMarkdownTheme,
 	parseFrontmatter,
+	truncateHead,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
+import { cancelEditProcess, managedEditSpawn } from "./edit-process.ts";
+import { editPromptPathPolicy } from "./edit-workspace.ts";
 import { agentModelArgs, applyModelPreferences, effectivePreferences, registerModelPicker } from "./model-picker.ts";
+import { type EditResult, runParallelEdits } from "./parallel-edits.ts";
 import { maskCatalogAgentPrompt, PRELOADED_REFERENCES_HEADING } from "../../prompt-catalog/agent-prompts.ts";
 
 const catalogChildExtension = fileURLToPath(new URL("./catalog-child.ts", import.meta.url));
@@ -188,6 +193,41 @@ interface SubagentDetails {
 	results: SingleResult[];
 }
 
+interface EditDetails {
+	mode: "edits";
+	edits: EditResult[];
+}
+
+function formatEditHandoff(result: EditResult, index: number, view: "model" | "collapsed" | "expanded"): string {
+	const exit = (code: number | null) => code === null ? "not run" : String(code);
+	const preview = (text: string, maxBytes: number) => {
+		if (view === "expanded") return text;
+		const excerpt = truncateHead(text, { maxBytes, maxLines: 8 });
+		return excerpt.truncated ? `${excerpt.content} [Truncated; see tool details.]` : text;
+	};
+	const status = !result.ok ? "failed" : result.retentionWarning ? "succeeded (verified with retained workspace)" : "succeeded";
+	return [
+		`${index + 1}. ${result.agent}: ${status}`,
+		...(view !== "collapsed" ? [`   Task: ${preview(result.task, 512)}`] : []),
+		`   Worker exit: ${exit(result.workerExit)}; verify exit: ${exit(result.verifyExit)}; runtime cleanup: ${result.cleanup}`,
+		...(result.branch ? [`   Branch: ${result.branch}`] : []),
+		...(result.commit ? [`   Commit: ${result.commit}`] : []),
+		...(result.worktree ? [`   Worktree: ${result.worktree}`] : []),
+		...(result.retentionWarning ? [`   Worktree retention warning: ${preview(result.retentionWarning, 2048)}`] : []),
+		...(result.error ? [`   Error: ${preview(result.error, 2048)}`] : []),
+		...(result.cleanupError ? [`   Cleanup error: ${preview(result.cleanupError, 2048)}`] : []),
+	].join("\n");
+}
+
+function editToolResult(text: string, edits: EditResult[] = [], isError = false): AgentToolResult<EditDetails> {
+	const output = truncateHead(text);
+	return {
+		content: [{ type: "text", text: output.truncated ? `${output.content}\n[Truncated; see tool details.]` : text }],
+		details: { mode: "edits", edits },
+		isError,
+	};
+}
+
 function getFinalOutput(messages: Message[]): string {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const msg = messages[i];
@@ -284,6 +324,49 @@ function getPiInvocation(args: string[]): { command: string; args: string[] } {
 }
 
 type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
+type PreparedPrompt = { text: string; useCatalogExtension: boolean };
+type ManagedLaunchOptions = { env: NodeJS.ProcessEnv; prompt: PreparedPrompt };
+const EDIT_PROMPT_INSTALL_HELP = "Edits exclude definitions and references that resolve inside this repository or its linked worktrees, including bundled definitions from this checkout. To use one, install a separate copy outside those worktrees.";
+
+async function prepareAgentPrompt(agent: AgentConfig, allowInstalledPath?: (target: string) => boolean): Promise<PreparedPrompt> {
+	let text = maskCatalogAgentPrompt(agent.name, agent.systemPrompt);
+	const useCatalogExtension = text !== agent.systemPrompt;
+	if (!agent.references?.length) return { text, useCatalogExtension };
+
+	let base = path.dirname(path.resolve(agent.filePath));
+	let declaredReference = agent.references[0];
+	let resolved = path.resolve(base, declaredReference);
+	try {
+		// Edit discovery already resolved and read the definition from its canonical path.
+		if (!allowInstalledPath) base = path.dirname(await fs.promises.realpath(agent.filePath));
+		const seen = new Set<string>();
+		const sections: string[] = [];
+		for (const ref of agent.references) {
+			declaredReference = ref;
+			resolved = path.resolve(base, ref);
+			if (path.isAbsolute(ref) || ref.includes("://") || ref.startsWith("~")) {
+				throw new Error("Reference must be a relative file path (no absolute paths, URLs, or ~ prefixes)");
+			}
+			const target = await fs.promises.realpath(resolved);
+			if (allowInstalledPath && !allowInstalledPath(target)) {
+				throw new Error(`Reference resolves inside the edit repository at "${target}". ${EDIT_PROMPT_INSTALL_HELP}`);
+			}
+			if (!fs.statSync(target).isFile()) throw new Error("Reference is not a regular file");
+			if (seen.has(target)) continue;
+			const { body } = parseFrontmatter(await fs.promises.readFile(target, "utf-8"));
+			seen.add(target);
+			sections.push(`### Reference: ${ref}\n${body}\n`);
+		}
+		text += PRELOADED_REFERENCES_HEADING +
+			"These references are already loaded into your context. Do not read them with a tool.\n\n" +
+			sections.join("\n");
+	} catch (error) {
+		throw new Error(`Agent "${agent.name}" reference "${declaredReference}" failed (base: "${base}", resolved path: "${resolved}"): ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+	}
+	return { text, useCatalogExtension };
+}
+// Allow the supervisor's 4s tree-stop window before giving up on its close event.
+const MANAGED_CANCEL_CLOSE_DEADLINE_MS = 6_000;
 
 async function runSingleAgent(
 	defaultCwd: string,
@@ -295,6 +378,7 @@ async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	managedLaunch?: ManagedLaunchOptions,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -318,6 +402,7 @@ async function runSingleAgent(
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
+	let retainTmpPrompt = false;
 
 	const currentResult: SingleResult = {
 		agent: agentName,
@@ -371,55 +456,38 @@ async function runSingleAgent(
 	};
 
 	try {
-		let effectivePrompt = maskCatalogAgentPrompt(agent.name, agent.systemPrompt);
-		if (effectivePrompt !== agent.systemPrompt) args.push("--extension", catalogChildExtension);
-		if (agent.references?.length) {
-			let base = path.dirname(path.resolve(agent.filePath));
-			let declaredReference = agent.references[0];
-			let resolved = path.resolve(base, declaredReference);
-			try {
-				base = path.dirname(await fs.promises.realpath(agent.filePath));
-				const seen = new Set<string>();
-				const sections: string[] = [];
-				for (const ref of agent.references) {
-					declaredReference = ref;
-					resolved = path.resolve(base, ref);
-					if (path.isAbsolute(ref) || ref.includes("://") || ref.startsWith("~")) {
-						throw new Error("Reference must be a relative file path (no absolute paths, URLs, or ~ prefixes)");
-					}
-					const target = await fs.promises.realpath(resolved);
-					if (!fs.statSync(target).isFile()) throw new Error("Reference is not a regular file");
-					if (seen.has(target)) continue;
-					const { body } = parseFrontmatter(await fs.promises.readFile(target, "utf-8"));
-					seen.add(target);
-					sections.push(`### Reference: ${ref}\n${body}\n`);
-				}
-				effectivePrompt += PRELOADED_REFERENCES_HEADING +
-					"These references are already loaded into your context. Do not read them with a tool.\n\n" +
-					sections.join("\n");
-			} catch (error) {
-				currentResult.exitCode = 1;
-				currentResult.stderr = `Agent "${agent.name}" reference "${declaredReference}" failed (base: "${base}", resolved path: "${resolved}"): ${error instanceof Error ? error.message : String(error)}`;
-				return currentResult;
-			}
+		if (managedLaunch && signal?.aborted) throw new Error("Subagent was aborted");
+		let prompt: PreparedPrompt;
+		try {
+			prompt = managedLaunch?.prompt ?? await prepareAgentPrompt(agent);
+		} catch (error) {
+			currentResult.exitCode = 1;
+			currentResult.stderr = error instanceof Error ? error.message : String(error);
+			return currentResult;
 		}
-		if (effectivePrompt.trim()) {
-			const tmp = await writePromptToTempFile(agent.name, effectivePrompt);
+		if (prompt.useCatalogExtension) args.push("--extension", catalogChildExtension);
+		if (prompt.text.trim()) {
+			const tmp = await writePromptToTempFile(agent.name, prompt.text);
 			tmpPromptDir = tmp.dir;
 			tmpPromptPath = tmp.filePath;
 			args.push("--append-system-prompt", tmpPromptPath);
 		}
 
+		if (managedLaunch && signal?.aborted) throw new Error("Subagent was aborted");
 		args.push(`Task: ${task}`);
 		let wasAborted = false;
 
-		const exitCode = await new Promise<number>((resolve) => {
-			const invocation = getPiInvocation(args);
-			const proc = spawn(invocation.command, invocation.args, {
-				cwd: cwd ?? defaultCwd,
+		const invocation = getPiInvocation(args);
+		const workingDirectory = cwd ?? defaultCwd;
+		const launch = managedLaunch
+			? { managed: true, child: await managedEditSpawn(invocation.command, invocation.args, { cwd: workingDirectory, env: managedLaunch.env }) } as const
+			: { managed: false, child: spawn(invocation.command, invocation.args, {
+				cwd: workingDirectory,
 				shell: false,
 				stdio: ["ignore", "pipe", "pipe"],
-			});
+			}) } as const;
+		const proc = launch.child;
+		const exitCode = await new Promise<number>((resolve) => {
 			let buffer = "";
 
 			const processLine = (line: string) => {
@@ -486,50 +554,104 @@ async function runSingleAgent(
 				}
 			};
 
-			proc.stdout.on("data", (data) => {
+			const onStdout = (data: Buffer) => {
 				buffer += data.toString();
 				const lines = buffer.split("\n");
 				buffer = lines.pop() || "";
 				for (const line of lines) processLine(line);
-			});
-
-			proc.stderr.on("data", (data) => {
+			};
+			const onStderr = (data: Buffer) => {
 				currentResult.stderr += data.toString();
-			});
+			};
 
-			proc.on("close", (code) => {
-				if (buffer.trim()) processLine(buffer);
-				resolve(code ?? 0);
-			});
+			proc.stdout.on("data", onStdout);
+			proc.stderr.on("data", onStderr);
 
-			proc.on("error", () => {
-				resolve(1);
-			});
-
-			if (signal) {
-				const killProc = () => {
-					wasAborted = true;
-					proc.kill("SIGTERM");
-					setTimeout(() => {
-						if (!proc.killed) proc.kill("SIGKILL");
-					}, 5000);
-				};
-				if (signal.aborted) killProc();
-				else signal.addEventListener("abort", killProc, { once: true });
+			if (!launch.managed) {
+				// Legacy callers resolve on spawn error or close, not on supervisor status.
+				proc.on("close", (code) => {
+					if (buffer.trim()) processLine(buffer);
+					resolve(code ?? 0);
+				});
+				proc.on("error", () => {
+					resolve(1);
+				});
+				if (signal) {
+					const killProc = () => {
+						wasAborted = true;
+						proc.kill("SIGTERM");
+						setTimeout(() => {
+							if (!proc.killed) proc.kill("SIGKILL");
+						}, 5000);
+					};
+					if (signal.aborted) killProc();
+					else signal.addEventListener("abort", killProc, { once: true });
+				}
+				return;
 			}
+
+			const child = launch.child;
+			let managedCloseTimer: ReturnType<typeof setTimeout> | undefined;
+			let processError: string | undefined;
+			const cancel = () => {
+				wasAborted = true;
+				managedCloseTimer = setTimeout(() => {
+					// Leave the guard to the supervisor and lifecycle recovery. The
+					// workload may not yet have read the prompt, even after cancellation.
+					retainTmpPrompt = true;
+					cleanupManagedListeners();
+					child.stdin.destroy();
+					child.stdout.destroy();
+					child.stderr.destroy();
+					child.unref();
+					const promptNote = tmpPromptPath ? `; retained prompt file ${tmpPromptPath}` : "";
+					currentResult.errorMessage = `Subagent was aborted; supervisor close could not be confirmed${promptNote}`;
+					resolve(130);
+				}, MANAGED_CANCEL_CLOSE_DEADLINE_MS);
+				cancelEditProcess(child);
+			};
+			const onError = (error: Error) => {
+				processError = `Subagent process error: ${error.message}`;
+			};
+			const cleanupManagedListeners = () => {
+				clearTimeout(managedCloseTimer);
+				signal?.removeEventListener("abort", cancel);
+				proc.stdout.off("data", onStdout);
+				proc.stderr.off("data", onStderr);
+				proc.off("error", onError);
+				proc.off("close", onClose);
+			};
+			const onClose = (code: number | null, terminationSignal: NodeJS.Signals | null) => {
+				cleanupManagedListeners();
+				if (buffer.trim()) processLine(buffer);
+				if (wasAborted || processError) {
+					currentResult.errorMessage = processError ?? "Subagent was aborted";
+					resolve(wasAborted ? 130 : Math.max(code ?? 1, 1));
+				} else if (terminationSignal) {
+					currentResult.errorMessage = `Subagent terminated by ${terminationSignal}`;
+					resolve(128 + (os.constants.signals[terminationSignal] ?? 0));
+				} else {
+					resolve(code !== null && code >= 0 ? code : 1);
+				}
+			};
+
+			proc.on("error", onError);
+			proc.once("close", onClose);
+			if (signal?.aborted) cancel();
+			else signal?.addEventListener("abort", cancel, { once: true });
 		});
 
 		currentResult.exitCode = exitCode;
-		if (wasAborted) throw new Error("Subagent was aborted");
+		if (wasAborted && !launch.managed) throw new Error("Subagent was aborted");
 		return currentResult;
 	} finally {
-		if (tmpPromptPath)
+		if (tmpPromptPath && !retainTmpPrompt)
 			try {
 				fs.unlinkSync(tmpPromptPath);
 			} catch {
 				/* ignore */
 			}
-		if (tmpPromptDir)
+		if (tmpPromptDir && !retainTmpPrompt)
 			try {
 				fs.rmdirSync(tmpPromptDir);
 			} catch {
@@ -550,8 +672,15 @@ const ChainItem = Type.Object({
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 });
 
+const EditItem = Type.Object({
+	agent: Type.String({ minLength: 1, description: "Name of an installed user or bundled agent; project-local agents are not supported in edits" }),
+	task: Type.String({ minLength: 1, description: "Feature-edit task for the worker" }),
+	owns: Type.Array(Type.String(), { minItems: 1, description: "Exclusive repo-relative files or directories (no globs)" }),
+	forbidden: Type.Array(Type.String(), { description: "Excluded repo-relative files or directories (no globs); may be empty" }),
+}, { additionalProperties: false });
+
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
-	description: 'Which agent directories to use. Default: "user". Use "both" to include project-local agents.',
+	description: 'Which agent directories to search. Default: "user". Edits reject project-local agent selections.',
 	default: "user",
 });
 
@@ -560,37 +689,93 @@ const SubagentParams = Type.Object({
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
 	tasks: Type.Optional(Type.Array(TaskItem, { description: "Array of {agent, task} for parallel execution" })),
 	chain: Type.Optional(Type.Array(ChainItem, { description: "Array of {agent, task} for sequential execution" })),
+	edits: Type.Optional(Type.Array(EditItem, {
+		minItems: 1,
+		maxItems: MAX_PARALLEL_TASKS,
+		description: "Opt-in parallel worktree edits in the trusted session repository; omit agent, task, tasks, chain, and cwd.",
+	})),
 	agentScope: Type.Optional(AgentScopeSchema),
 	confirmProjectAgents: Type.Optional(
-		Type.Boolean({ description: "Prompt before running project-local agents. Default: true.", default: true }),
+		Type.Boolean({ description: "Prompt before running project-local agents in legacy modes. Default: true.", default: true }),
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
 });
 
+function mixesEditAndLegacyArguments(args: object): boolean {
+	return Object.hasOwn(args, "edits") &&
+		["agent", "task", "tasks", "chain", "cwd"].some((key) => Object.hasOwn(args, key));
+}
+
+const EDIT_EXCLUSIVITY_ERROR = "Provide edits without agent, task, tasks, chain, or cwd (even if empty).";
+
 export default function (pi: ExtensionAPI) {
 	registerModelPicker(pi);
-	pi.registerTool({
+	pi.registerTool<typeof SubagentParams, SubagentDetails | EditDetails>({
 		name: "subagent",
 		label: "Subagent",
 		description: [
 			"Delegate tasks to specialized subagents with isolated context.",
-			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
+			"Modes: single (agent + task), parallel (tasks array; not read-only), chain (sequential with {previous} placeholder), or edits (trusted Git worktrees and committed recipe; no cwd).",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")} with bundled agents as fallback).`,
-			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
+			`Only legacy modes can run project-local agents in ${CONFIG_DIR_NAME}/agents with agentScope: "both" (or "project").`,
 		].join(" "),
 		promptGuidelines: [
 			'Use the subagent tool with agent "explore" for nontrivial read-only repository discovery before planning or editing, especially to locate unfamiliar code, trace behavior across files, or find conventions and tests.',
 			'Do not use the subagent tool for simple lookups with a known file or symbol, work requiring writes or decisions, or research already established in the current context. Explore returns evidence only; use its findings to decide or implement.',
 		],
 		parameters: SubagentParams,
+		prepareArguments(args) {
+			// Pi can drop null optional inputs during coercion. Reject mixed modes before that.
+			if (args && typeof args === "object" && mixesEditAndLegacyArguments(args)) {
+				throw new Error(EDIT_EXCLUSIVITY_ERROR);
+			}
+			return args as Static<typeof SubagentParams>;
+		},
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			const editTasks = params.edits;
+			if (mixesEditAndLegacyArguments(params)) return editToolResult(EDIT_EXCLUSIVITY_ERROR, [], true);
+			if (editTasks && (editTasks.length === 0 || editTasks.length > MAX_PARALLEL_TASKS)) {
+				return editToolResult(`Provide 1–${MAX_PARALLEL_TASKS} edit tasks.`, [], true);
+			}
+			if (editTasks && ctx.isProjectTrusted?.() !== true) {
+				return editToolResult(
+					"Parallel edits requires Pi project trust for the session repository. Start a Pi session at its root and trust the project before retrying.",
+					[], true,
+				);
+			}
+
+			const editSignal = editTasks ? signal ?? ctx.signal ?? new AbortController().signal : undefined;
+			let allowInstalledPath: ((target: string) => boolean) | undefined;
+			if (editSignal) {
+				try {
+					editSignal.throwIfAborted();
+					allowInstalledPath = await editPromptPathPolicy(ctx.cwd);
+					editSignal.throwIfAborted();
+				} catch (error) {
+					return editToolResult(`Parallel edits stopped: ${error instanceof Error ? error.message : String(error)}`, [], true);
+				}
+			}
 			const agentScope: AgentScope = params.agentScope ?? "user";
-			const discovery = discoverAgents(ctx.cwd, agentScope);
+			const discovery = discoverAgents(ctx.cwd, agentScope, allowInstalledPath);
+			if (editTasks) {
+				const names = [...new Set(editTasks.map(({ agent }) => agent))];
+				const projectAgents = discovery.agents.filter(({ name, source }) => source === "project" && names.includes(name));
+				if (projectAgents.length > 0) {
+					const blocked = projectAgents.map(({ name }) => JSON.stringify(name)).join(", ");
+					return editToolResult(`Parallel edits cannot use project-local agents: ${blocked}. Use an installed user or bundled agent with agentScope: "user".`, [], true);
+				}
+				const unknownNames = names.filter((name) => !discovery.agents.some((agent) => agent.name === name));
+				if (unknownNames.length > 0) {
+					const available = discovery.agents.filter(({ source }) => source === "user").map(({ name }) => name).join(", ") || "none";
+					return editToolResult(`Unknown edit agent(s): ${unknownNames.map((name) => JSON.stringify(name)).join(", ")}. ${EDIT_PROMPT_INSTALL_HELP} Available agents: ${available}.`, [], true);
+				}
+			}
 			const requestedNames = new Set([
 				...(params.agent ? [params.agent] : []),
 				...(params.tasks ?? []).map((item) => item.agent),
 				...(params.chain ?? []).map((item) => item.agent),
+				...(editTasks ?? []).map((item) => item.agent),
 			]);
 			await ctx.modelRegistry.refresh();
 			const preferences = effectivePreferences(ctx, discovery.agents).preferences;
@@ -611,7 +796,7 @@ export default function (pi: ExtensionAPI) {
 					results,
 				});
 
-			if (modeCount !== 1) {
+			if (!editTasks && modeCount !== 1) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
 				return {
 					content: [
@@ -624,7 +809,7 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			if ((agentScope === "project" || agentScope === "both") && confirmProjectAgents && ctx.hasUI) {
+			if (!editTasks && (agentScope === "project" || agentScope === "both") && confirmProjectAgents && ctx.hasUI) {
 				const requestedAgentNames = new Set<string>();
 				if (params.chain) for (const step of params.chain) requestedAgentNames.add(step.agent);
 				if (params.tasks) for (const t of params.tasks) requestedAgentNames.add(t.agent);
@@ -641,11 +826,57 @@ export default function (pi: ExtensionAPI) {
 						"Run project-local agents?",
 						`Agents: ${names}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`,
 					);
-					if (!ok)
+					if (!ok) {
+						const message = "Canceled: project-local agents not approved.";
 						return {
-							content: [{ type: "text", text: "Canceled: project-local agents not approved." }],
+							content: [{ type: "text", text: message }],
 							details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
 						};
+					}
+				}
+			}
+
+			if (editTasks && editSignal && allowInstalledPath) {
+				try {
+					// Freeze all selected prompts before setup can change any of their inputs.
+					const prompts = new Map<string, PreparedPrompt>();
+					for (const agent of agents) {
+						if (!requestedNames.has(agent.name)) continue;
+						editSignal.throwIfAborted();
+						prompts.set(agent.name, await prepareAgentPrompt(agent, allowInstalledPath));
+					}
+					editSignal.throwIfAborted();
+					onUpdate?.(editToolResult(`Running ${editTasks.length} isolated edit task(s)…`));
+					const edits = await runParallelEdits(ctx.cwd, editTasks, editSignal, async (edit, dir, env, workerSignal) => {
+						const brief = [
+							edit.task,
+							"Parallel edit constraints: Work only in the provided worktree.",
+							`Owned paths (the only paths you may modify): ${JSON.stringify(edit.owns)}`,
+							`Forbidden paths (do not modify): ${JSON.stringify(edit.forbidden)}`,
+							"Do not commit or switch branches/worktrees. Leave your changes for the controller to audit, verify and snapshot.",
+							"Run subprocesses in the foreground and wait for them to exit; do not detach or leave background jobs running.",
+						].join("\n\n");
+						try {
+							const prompt = prompts.get(edit.agent);
+							if (!prompt) throw new Error(`Missing prepared prompt for edit agent "${edit.agent}"`);
+							const result = await runSingleAgent(
+								dir, agents, edit.agent, brief, undefined, undefined, workerSignal, undefined, makeDetails("single"), { env, prompt },
+							);
+							if (!isFailedResult(result)) return { exitCode: 0 };
+							return { exitCode: result.exitCode || 1, error: getResultOutput(result) };
+						} catch (error) {
+							return {
+								exitCode: workerSignal?.aborted ? 130 : 1,
+								error: error instanceof Error ? error.message : String(error),
+							};
+						}
+					});
+					const passed = edits.filter(({ ok }) => ok).length;
+					const handoff = [`Parallel edits: ${passed}/${edits.length} succeeded. Nothing was merged.`,
+						...edits.map((edit, index) => formatEditHandoff(edit, index, "model"))];
+					return editToolResult(handoff.join("\n\n"), edits, passed !== edits.length);
+				} catch (error) {
+					return editToolResult(`Parallel edits stopped: ${error instanceof Error ? error.message : String(error)}`, [], true);
 				}
 			}
 
@@ -821,6 +1052,10 @@ export default function (pi: ExtensionAPI) {
 
 		renderCall(args, theme, _context) {
 			const scope: AgentScope = args.agentScope ?? "user";
+			if (args.edits) {
+				return new Text(theme.fg("toolTitle", theme.bold("subagent ")) +
+					theme.fg("accent", `edits (${args.edits.length} tasks)`) + theme.fg("muted", ` [${scope}; user/bundled agents only]`), 0, 0);
+			}
 			if (args.chain && args.chain.length > 0) {
 				let text =
 					theme.fg("toolTitle", theme.bold("subagent ")) +
@@ -863,9 +1098,19 @@ export default function (pi: ExtensionAPI) {
 			return new Text(text, 0, 0);
 		},
 
-		renderResult(result, { expanded }, theme, _context) {
-			const details = result.details as SubagentDetails | undefined;
-			if (!details || details.results.length === 0) {
+		renderResult(result, { expanded }, theme, context) {
+			const details = result.details as SubagentDetails | EditDetails | undefined;
+			if (details?.mode === "edits" && details.edits.length > 0) {
+				const passed = details.edits.filter(({ ok }) => ok).length;
+				const header = theme.fg(passed === details.edits.length ? "success" : "error",
+					`Parallel edits: ${passed}/${details.edits.length} succeeded. Nothing was merged.`);
+				const handoffs = details.edits.map((edit, index) =>
+					theme.fg(edit.ok ? "toolOutput" : "error", formatEditHandoff(edit, index, expanded ? "expanded" : "collapsed")));
+				return new Text([header, ...handoffs,
+					...(expanded ? [] : [context.keyHint("app.tools.expand", "show task briefs and full diagnostics")]),
+				].join("\n\n"), 0, 0);
+			}
+			if (!details || details.mode === "edits" || details.results.length === 0) {
 				const text = result.content[0];
 				return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
 			}

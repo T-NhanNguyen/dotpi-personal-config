@@ -66,3 +66,9 @@ findings, state what was searched and lower confidence unless the relevant
 surface was comprehensively covered. Do not speculate, ask the user questions,
 choose architecture, or propose an implementation plan. Return evidence, not a
 decision.
+
+## Handoff guidance
+
+Use compact pseudocode only when it explains implemented behavior or test coverage better than prose. Skip it for simple findings; it never replaces results or evidence. Give the actual commands and observed status when relevant.
+
+Omit tool feedback unless a concrete missing capability would materially improve the accuracy or efficiency of this deliverable. If it qualifies, add one short line naming the capability and the observed obstacle or effect. Do not list conveniences or build the tool.

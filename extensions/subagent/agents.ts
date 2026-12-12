@@ -29,7 +29,12 @@ export interface AgentDiscoveryResult {
 	projectAgentsDir: string | null;
 }
 
-function loadAgentsFromDir(dir: string, source: AgentConfig["source"], disabledNames?: Set<string>): AgentConfig[] {
+function loadAgentsFromDir(
+	dir: string,
+	source: AgentConfig["source"],
+	disabledNames?: Set<string>,
+	allowInstalledDefinition?: (canonicalPath: string) => boolean,
+): AgentConfig[] {
 	const agents: AgentConfig[] = [];
 
 	if (!fs.existsSync(dir)) {
@@ -47,9 +52,13 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"], disabledN
 		if (!entry.name.endsWith(".md")) continue;
 		if (!entry.isFile() && !entry.isSymbolicLink()) continue;
 
-		const filePath = path.join(dir, entry.name);
+		let filePath = path.join(dir, entry.name);
 		let content: string;
 		try {
+			if (allowInstalledDefinition) {
+				filePath = fs.realpathSync.native(filePath);
+				if (!allowInstalledDefinition(filePath)) continue;
+			}
 			content = fs.readFileSync(filePath, "utf-8");
 		} catch {
 			continue;
@@ -113,16 +122,21 @@ function findNearestProjectAgentsDir(cwd: string): string | null {
 	}
 }
 
-export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryResult {
+/** With an installed-definition policy, admitted user/bundled definitions carry the canonical path read. */
+export function discoverAgents(
+	cwd: string,
+	scope: AgentScope,
+	allowInstalledDefinition?: (canonicalPath: string) => boolean,
+): AgentDiscoveryResult {
 	const projectAgentsDir = findNearestProjectAgentsDir(cwd);
 	const agentMap = new Map<string, AgentConfig>();
 
 	if (scope !== "project") {
 		const disabledNames = new Set<string>();
 		const userDir = path.join(getAgentDir(), "agents");
-		for (const agent of loadAgentsFromDir(userDir, "user", disabledNames)) agentMap.set(agent.name, agent);
+		for (const agent of loadAgentsFromDir(userDir, "user", disabledNames, allowInstalledDefinition)) agentMap.set(agent.name, agent);
 		// Bundled agents are user-scoped defaults, including for profiles and model overrides.
-		for (const agent of loadAgentsFromDir(bundledAgentsDir, "user")) {
+		for (const agent of loadAgentsFromDir(bundledAgentsDir, "user", undefined, allowInstalledDefinition)) {
 			if (!agentMap.has(agent.name) && !disabledNames.has(agent.name)) agentMap.set(agent.name, agent);
 		}
 	}

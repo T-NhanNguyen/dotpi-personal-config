@@ -11,7 +11,7 @@ export const workerResponsibilities = `Responsibilities:
 4. Hold your own work to the preloaded programming guidelines and embedded-debugging practices before handing off, so the code-auditor has less to catch: explicit contracts, no hidden state, proportionate naming, comments that explain why, and (on hardware tasks) harness-first suspicion with lock/unlock and direct-SWD checks.
 5. Incremental Research & Layered Optimization Practice:
 Implement and check in small increments, never all at once, to prevent managing unnecessary debug debt. Only proceed to integration, refinement, and performance optimization after each piece passes relevant build, compile, or lint checks.
-6. Run relevant non-test checks (build, lint, typecheck); report failures and distinguish pre-existing failures. Defer test execution to test-merit-gate.
+6. Run relevant non-test checks (build, lint, typecheck); report failures and distinguish pre-existing failures. Defer test execution to \`test-lead\`.
 7. Do not delegate to another subagent. Escalate only when genuinely blocked by missing information, credentials, or a decision only the user can make.
 8. Never connect over SSH or operate on remote or internal systems. Return that part as a blocker; the primary agent handles SSH work itself.
 
@@ -27,7 +27,7 @@ export const workerHandoff = [`When finished, return a concise handoff:
 - \`path/to/file\` — summary of the change.
 
 ## Validation
-- Non-test checks run and their results; state that test execution is deferred to test-merit-gate.
+- Non-test checks run and their results; state that test execution is deferred to \`test-lead\`.
 
 ## Self-check (before returning)
 - Does the change meet the preloaded programming guidelines (contracts, scope, naming, comments, error handling)?

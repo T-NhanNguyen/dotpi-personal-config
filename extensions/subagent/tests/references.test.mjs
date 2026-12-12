@@ -88,7 +88,13 @@ const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(spawns)}, 'spawn\\n');
 const promptPath = args[args.indexOf('--append-system-prompt') + 1];
 const prompt = args.includes('--append-system-prompt') ? fs.readFileSync(promptPath, 'utf8') : null;
-console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:JSON.stringify({args,prompt,promptPath})}],stopReason:'stop'}}));`);
+const message = JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:JSON.stringify({args,prompt,promptPath})}],stopReason:'stop'}});
+if (args.includes('Task: terminate by signal')) {
+  fs.writeSync(1, message);
+  process.kill(process.pid, 'SIGTERM');
+} else {
+  console.log(message);
+}`);
   process.argv[1] = fixture;
   const ctx = { cwd: temporary, hasUI: false, modelRegistry: { getAvailable: () => [], getAll: () => [], refresh: async () => {} } };
   const execute = params => tool.execute('test', params, undefined, undefined, ctx);
@@ -175,6 +181,30 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content
     assert.deepEqual(parallel.details.results.map(r => r.exitCode), [1, 0]);
     assert.equal(spawnCount(), beforeChain + 1);
   });
+
+  const beforeSpawnError = spawnCount();
+  const spawnError = await execute({ agent: 'plain', task: 'test', cwd: path.join(temporary, 'missing-cwd') });
+  checked('legacy spawn error from a missing cwd returns exit 1 without a process diagnostic', () => {
+    const child = spawnError.details.results[0];
+    assert.equal(spawnError.isError, true);
+    assert.equal(child.exitCode, 1);
+    assert.equal(child.errorMessage, undefined);
+    assert.equal(child.stderr, '');
+    assert.equal(spawnCount(), beforeSpawnError);
+  });
+
+  // Windows does not reliably report a signal when the child terminates itself.
+  if (process.platform !== 'win32') {
+    const signaledChain = await execute({ chain: [
+      { agent: 'plain', task: 'terminate by signal' },
+      { agent: 'scalar', task: 'next step' },
+    ] });
+    checked('legacy signaled close flushes trailing JSON and lets the chain continue', () => {
+      assert.deepEqual(signaledChain.details.results.map(r => r.exitCode), [0, 0]);
+      assert.equal(signaledChain.details.results[0].errorMessage, undefined);
+      childOutput(signaledChain);
+    });
+  }
 
   // Directory and individual file symlinks must resolve relative to the actual definition.
   const actualRoot = path.join(temporary, 'actual');

@@ -41,7 +41,7 @@ accordingly. When in doubt, state the assumed scope or ask rather than expanding
    ends in correctness, security, error handling, resources, and regression tests.
    Make the needed corrections using the loaded guidance and project conventions.
    Resolve supported defects rather than returning speculative findings alone.
-4. Delegate relevant test execution to `test-merit-gate` using the `subagent`
+4. Delegate relevant test execution to `test-lead` using the `subagent`
    tool, passing the implementation reference, an explicit test list, and a
    budget. If delegation is unavailable or the gate errors, run the checks
    yourself and say so in the report. Inspect the final diff for omissions and
@@ -55,7 +55,7 @@ accordingly. When in doubt, state the assumed scope or ask rather than expanding
 
 Return changed files and corrections, verification results, readiness within
 the audited scope, and remaining issues or blockers. Back readiness with
-`test-merit-gate` results or self-run fallback results, explicitly noting any
+`test-lead` results or self-run fallback results, explicitly noting any
 fallback. Do not claim changes are ready to push when checks or material issues
 remain.
 
@@ -78,3 +78,9 @@ name `check.method` from the small vocabulary `read`, `command`, `test`,
 supplied; otherwise omit `trace` to use your session trace. Include
 `trace: <id>` in this handoff when you append. Other findings and correction
 reasons stay opt-in.
+
+## Handoff guidance
+
+Use compact pseudocode only when it explains implemented behavior or test coverage better than prose. Skip it for simple findings; it never replaces results or evidence. Give the actual commands and observed status when relevant.
+
+Omit tool feedback unless a concrete missing capability would materially improve the accuracy or efficiency of this deliverable. If it qualifies, add one short line naming the capability and the observed obstacle or effect. Do not list conveniences or build the tool.

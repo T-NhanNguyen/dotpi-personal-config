@@ -99,7 +99,7 @@ dotpi-personal-config/
     ├── explore.md
     ├── worker.md
     ├── test-writer.md
-    ├── test-merit-gate.md
+    ├── test-lead.md
     ├── transcript-review.md
     ├── documentation-reviewer.md
     ├── code-auditor.md
@@ -154,9 +154,9 @@ and inspection. Check ordering with `python3 snippet_conflict_resolve.py --repor
 | `explore` | Read-only codebase reconnaissance with evidence-backed findings. |
 | `worker` | Implement changes and write tests; run non-test checks, not the test suite. |
 | `test-writer` | Propose intent-bound test plans without approving or executing them. |
-| `test-merit-gate` | Adjudicate test plans and serve as the sole test runner. |
+| `test-lead` | Own test design and adjudication, audit tests and evidence, and serve as the sole test runner. |
 | `transcript-review` | Review full YouTube transcripts and make narrowly scoped, source-grounded Markdown edits. |
-| `code-auditor` | Audit and correct implementation; delegate test execution to the gate. |
+| `code-auditor` | Audit and correct implementation; delegate test execution to `test-lead`. |
 | `documentation-reviewer` | Review, correct, and validate changed documentation against the implementation. |
 
 ### Preloaded references
@@ -178,7 +178,7 @@ Relative paths, including `../`, are allowed. References can point to generated
 Markdown in `extensions/prompt-snippets/snippets/` or `agents/references/`.
 Their source entries are in `prompt-catalog/snippets/` and
 `prompt-catalog/references/`, respectively. For example, `test-writer` and
-`test-merit-gate` preload `agents/references/test-integrity.md`.
+`test-lead` preload `agents/references/test-integrity.md`.
 Absolute paths, URLs, and `~` prefixes are
 rejected. A missing or unreadable reference is a hard failure before spawn,
 not a request for the child to find replacement guidance.
@@ -194,7 +194,7 @@ commit or push.
 | Agent | Work and required snippets |
 | --- | --- |
 | `documentation-reviewer` | Correct changed docs and READMEs against the implementation using preloaded `files-writing-style.md`, and validate affected docs. |
-| `code-auditor` | Correct implementation loose ends using preloaded `programming-guideline.md` and delegate relevant tests to `test-merit-gate`. Also read and apply `c-audit.md` on demand for C or genuinely C-compatible portions, not all C++ code. |
+| `code-auditor` | Correct implementation loose ends using preloaded `programming-guideline.md` and delegate relevant tests to `test-lead`. Also read and apply `c-audit.md` on demand for C or genuinely C-compatible portions, not all C++ code. |
 
 The extension preloads `files-writing-style.md` for `documentation-reviewer` and
 `programming-guideline.md` for `code-auditor` fresh before each spawn using their
@@ -209,14 +209,14 @@ under `<root>/extensions/prompt-snippets/snippets/`. If that root or the require
 on-demand guidance is unavailable, the auditor reports a blocker instead of
 using remembered guidance.
 
-`test-merit-gate` is the sole test runner in the normal workflow. `worker`
-writes tests but does not execute the suite; it runs non-test checks such as
-build, lint, and typecheck. `code-auditor` delegates test execution to the gate
+`test-lead` is the sole test runner in the normal workflow. `worker` writes
+tests but does not execute the suite; it runs non-test checks such as build,
+lint, and typecheck. `code-auditor` delegates test execution to `test-lead`
 via the `subagent` tool, supplying an implementation reference, an explicit test
-list, and a budget. If delegation is unavailable or the gate errors, the auditor
-runs the checks itself as a fallback and explicitly reports that fallback.
+list, and a budget. If delegation is unavailable or `test-lead` errors, the
+auditor runs the checks itself as a fallback and explicitly reports that fallback.
 
-The gate is the test lead: it keeps a project-local test index at
+`test-lead` keeps a project-local test index at
 `.dev-vault/tests/toc.md` for quick suite context, runs tests itself, and
 commands `test-writer` through the `subagent` tool only when tests must be
 created or revised, passing an explicit scope and budget. `test-writer` stays a

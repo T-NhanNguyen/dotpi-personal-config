@@ -24,8 +24,8 @@ Built-in profiles:
 | --- | --- |
 | `muse` | Muse Spark 1.3 Contributor |
 | `gpt` | GPT 6.2 Sol |
-| `deepseek` | Per agent: `deepseek-v4-pro:high` for code-auditor and test-merit-gate; `deepseek-flash` with inherited thinking for the rest |
-| `kimi` | Per agent: `k3-256k:high` for code-auditor and test-merit-gate; `kimi-for-coding:high` for test-writer and worker; `kimi-for-coding` with child thinking defaults for documentation-reviewer, transcript-review and explore |
+| `deepseek` | Per agent: `deepseek-v4-pro:high` for code-auditor and test-lead; `deepseek-flash` with inherited thinking for the rest |
+| `kimi` | Per agent: `k3-256k:high` for code-auditor and test-lead; `kimi-for-coding:high` for test-writer and worker; `kimi-for-coding` with child thinking defaults for documentation-reviewer, transcript-review and explore |
 
 - `/subagent-profile` lists profiles and the current selection.
 - `/subagent-profile clear` returns this session to configured defaults.
@@ -98,6 +98,13 @@ Existing `/subagent-model set` and picker saves still update global preferences;
 while a session profile is active, the command warns that it takes precedence.
 Profile activation itself never writes the global file.
 
+The bundled `test-merit-gate` agent is now `test-lead`. If you saved a model
+or thinking override under the old name in `agents`, or used the old name in
+any per-agent map under `profiles`, rename those keys in `subagent-models.json`.
+After `/reload`, reapply an active profile to refresh its session snapshot. If
+you installed a separate copy or link of `agents/test-merit-gate.md`, remove
+that stale copy or link to avoid keeping the old agent alongside `test-lead`.
+
 Commands use notifications in TUI and dialog-capable RPC clients such as
 PiChamber, and stderr in headless modes. No custom terminal UI is required.
 
@@ -129,11 +136,140 @@ Preferences live in `<pi agent directory>/subagent-models.json` (normally `~/.pi
 }
 ```
 
-Only installed user agents are listed; project agents are intentionally unaffected. Each invocation reads preferences and refreshes the model registry. Preferences apply to future single, parallel and chain runs, not already-running children. The parent session, global settings and agent Markdown remain unchanged.
+Only installed user agents are listed; project agents are intentionally unaffected. Each invocation reads preferences and refreshes the model registry. Preferences apply to future single, parallel, chain, and parallel edit runs, not already-running children. The parent session, global settings and agent Markdown remain unchanged.
 
 Explicit thinking is revalidated against pi's model metadata before spawning. If the selected model disappears or no longer supports the saved level, the run fails with instructions to use `/subagent-model <agent>` again. No automatic clamping or upward thinking escalation is applied. Malformed preferences produce an error rather than being silently overwritten. Old model-only preferences continue using child thinking defaults until the user explicitly configures thinking.
 
 A fixed model must also be available in the child pi process. Providers registered only in the parent session may not be usable there. Model metadata changed by child-specific project configuration can differ from the parent's registry; the child CLI applies its own compatibility rules as well. For consistent behavior, use models available in both contexts and avoid differing capability overrides.
+
+## Parallel edits
+
+Use `edits` to delegate independent feature edits in **one trusted Git repository**. Single (`agent` + `task`), ordinary parallel (`tasks`), and `chain` calls keep their existing behavior and do not get isolated worktrees. Ordinary parallel calls are **not automatically read-only**: for read-only investigation, choose agents and tools that match that intent.
+
+Start Pi **at the repository root** and approve Pi's project trust for that session. The tool relies on the host's effective trust decision, including temporary decisions; it refuses to run recipes if the host declines trust or cannot report it. Use `agentScope: "user"` (the default) with installed user or bundled agents. Edits refuse a selected project-local agent before creating any worktree or running setup, even if a project definition only shadows a user agent under `agentScope: "both"`. Edits exclude installed definitions whose real paths are in the edit repository or its registered linked worktrees, and reject selected references resolving there. An installed symlink to a definition outside those checkouts is allowed; references resolve relative to that definition's real location. If this package is loaded from the repository being edited, its repository-resident bundled agents are also excluded: install a separate copy outside those worktrees or use an external user agent. Selected prompts and references are loaded before any edit worktree, recipe hook, or worker starts. `confirmProjectAgents` still controls confirmation for legacy calls but cannot override the edit restriction or grant project trust. Child Pi processes resolve their own project configuration in their worktree; the parent does not force those checkouts to be trusted.
+
+Call `subagent` with arguments such as:
+
+```json
+{
+  "edits": [
+    {
+      "agent": "worker",
+      "task": "Improve CSV export and update its unit tests.",
+      "owns": ["src/export", "tests/export"],
+      "forbidden": ["src/router.ts", "package.json"]
+    },
+    {
+      "agent": "worker",
+      "task": "Add pagination to the reports view.",
+      "owns": ["src/reports"],
+      "forbidden": ["src/router.ts", "package.json"]
+    }
+  ]
+}
+```
+
+`edits` accepts one to eight tasks, with up to four running concurrently. Omit `agent`, `task`, `tasks`, `chain`, and `cwd` at the top level even if they would be empty. Each edit needs an existing agent, a task, nonempty `owns`, and explicit `forbidden` (use `[]` if none). A directory claim covers its descendants. Claims must not overlap across edits or with excluded paths. Leave shared router, index, or schema edits for a separate integration task.
+
+Entries in `owns` and `forbidden` are literal repository-relative paths, not globs. Each claim is at most 1,024 characters and has at most 64 nonempty components separated by `/`. Components use printable ASCII, excluding <code>\ : * ? &quot; &lt; &gt; | ~ [ ]</code>, and cannot end in a space or dot (so `.` and `..` are invalid). A component cannot be `.git` or a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, `CONIN$`, `CONOUT$`), ignoring case. Device names are also rejected before a dot, including when spaces appear before that dot.
+
+These spelling rules apply to the claims you enter, not to what Git can name. The controller separately audits the actual Git filenames against the claims; for example, a filename with non-ASCII characters cannot be entered as a claim even though Git can store it.
+
+### Commit the recipe first
+
+The controller reads `.pi/parallel-edits.json` from the same base commit used for every task worktree. Uncommitted changes to code, the recipe, or wrapper scripts in the caller checkout are not inputs, and the caller's checkout is not staged, reset, or cleaned. Each field is an argument vector: the first item is an executable, and the remaining items are literal arguments. There is no implicit shell, variable expansion, or pipeline. `verify` is required; `setup` and `teardown` are optional but must be supplied together. Commit the recipe and everything it needs before invoking `edits`.
+
+On Windows, `.cmd` and `.bat` shims (including `npm.cmd` and some package scripts on `PATH`) cannot be launched directly as recipe executables. Use a native executable or an explicit interpreter and a script, such as `["node", "scripts/edit-verify.mjs"]`. A Node wrapper can invoke a package CLI via its JavaScript entry point. If you need shell features, explicitly invoke a shell with a reviewed, committed script; do not concatenate untrusted arguments into a command string.
+
+**Verify-only** for a library or another repo that doesn't need a runtime:
+
+```json
+{
+  "verify": ["node", "--test", "tests/library.test.mjs"]
+}
+```
+
+Install or provision any required dependencies in the isolated worktree as part of a deliberate repository recipe. A verify-only recipe creates no container, port, or database by default.
+
+### Example: isolated Compose database
+
+Commit a recipe like this (adapt the scripts and the verify command to your project):
+
+```json
+{
+  "setup": ["sh", "scripts/edit-setup.sh"],
+  "verify": ["sh", "scripts/edit-verify.sh"],
+  "teardown": ["sh", "scripts/edit-teardown.sh"]
+}
+```
+
+The controller gives setup, the worker, verification, and teardown the same unique `PI_EDIT_RUN_ID`, `COMPOSE_PROJECT_NAME`, and `PI_EDIT_DB_NAME` for each edit. `PI_EDIT_WORKTREE` always names the original edit worktree. Setup, the worker, and verification run there, but teardown runs in a separate, clean controller checkout of the original base commit, including during recovery. Teardown must use its own checkout for scripts and configuration. The original path is for identification only: it may be modified or missing, and teardown must not source code or config from it. Identify resources by the run identity, not by the current directory. This example uses Docker Compose v2 with `up --wait`. `compose.edits.yaml` uses a project-scoped default network and a project-scoped volume. Docker assigns the host port on loopback; there is no fixed port, external volume, external network, or shared database. Use only disposable credentials.
+
+```yaml
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: edits
+      POSTGRES_PASSWORD: local-test-only
+      POSTGRES_DB: ${PI_EDIT_DB_NAME:?set by parallel edits}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "edits"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    ports:
+      - "127.0.0.1::5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./fixtures/edits:/fixtures:ro
+volumes:
+  db-data:
+```
+
+In `scripts/edit-setup.sh`, wait for a fresh database, then migrate and seed it from versioned SQL. Use your project's migration command if it has one:
+
+```sh
+set -eu
+: "${COMPOSE_PROJECT_NAME:?}" "${PI_EDIT_DB_NAME:?}"
+compose() { docker compose -p "$COMPOSE_PROJECT_NAME" -f compose.edits.yaml "$@"; }
+compose up -d --wait db
+compose exec -T db psql -v ON_ERROR_STOP=1 -U edits -d "$PI_EDIT_DB_NAME" \
+  -f /fixtures/schema.sql -f /fixtures/seed.sql
+```
+
+In `scripts/edit-verify.sh`, discover the port from this edit's Compose project. A worker that needs the DB can use the same lookup; a shell export in setup does **not** carry over to the worker or verification.
+
+```sh
+set -eu
+: "${COMPOSE_PROJECT_NAME:?}" "${PI_EDIT_DB_NAME:?}"
+endpoint=$(docker compose -p "$COMPOSE_PROJECT_NAME" -f compose.edits.yaml port db 5432)
+port=${endpoint##*:}
+case "$port" in ''|*[!0-9]*) echo 'Missing isolated database port' >&2; exit 1 ;; esac
+DATABASE_URL="postgresql://edits:local-test-only@127.0.0.1:$port/$PI_EDIT_DB_NAME" npm run test:integration
+```
+
+In `scripts/edit-teardown.sh`, use the committed Compose file relative to the teardown checkout and target only this run by the explicit project name. Teardown must work after partial setup and when called again during recovery:
+
+```sh
+set -eu
+: "${COMPOSE_PROJECT_NAME:?}"
+docker compose -p "$COMPOSE_PROJECT_NAME" -f compose.edits.yaml down --volumes --remove-orphans
+```
+
+### Trust, handoff, and recovery
+
+Worktrees and path audits coordinate cooperative agents; **they are not an OS sandbox**. Recipe hooks are trusted executable code and run with your permissions. Review invoked tools, wrapper scripts, Compose files, and any configuration they load, not just the JSON. Known Git/Compose/Docker and database environment overrides are filtered before runtime execution, but the worker and hooks still inherit other environment variables and can access user settings, credentials, caches, files, and services. Never point a recipe at production or a shared dev database.
+
+Workers and hooks must run in the foreground and wait for subprocesses to finish. Do not detach, daemonize, or leave background jobs running. An intentionally provisioned service such as the Compose DB is separate: setup must wait for readiness and teardown must remove only that run's resources. The controller tracks and attempts to stop foreground workloads on cancellation or interruption. If it cannot establish that tracked processes stopped, it reports outstanding cleanup rather than risking teardown or deleting the worktree. In particular, a forced stop on Windows may require manual confirmation that the whole process tree is gone. This is not a guarantee against a process that breaks the foreground contract.
+
+The controller checks cancellation between operations in a multi-step Git workflow. It does not interrupt an in-flight Git command when you cancel; that command can continue until it exits or reaches its time limit.
+
+Workers leave their edits uncommitted in the task worktree. The controller checks changes against the declared paths, snapshots the candidate commit, verifies it with the runtime still available, and attempts teardown even on failure or cancellation. The tool returns one result per input in order, with exit codes (`not run` when absent), branch, commit, cleanup status, and the worktree path if retained. It never merges. Review a successful commit with `git show <commit>` and integrate it explicitly after reviewing the other edits.
+
+If Git declines non-forced removal of a clean, verified worktree (for example, because it contains a populated submodule), the tool reports the retained worktree and a warning. This still counts as success when the branch is verified and runtime cleanup is complete. It does not mean cleanup is outstanding, and the controller does not force-remove the worktree.
+
+For a failed or canceled edit, first inspect any retained worktree with `git -C "<worktree>" status --short` and `git -C "<worktree>" diff HEAD`. Review untracked files separately. A failure during verification can leave a candidate commit on the task branch even when the worktree is clean; inspect the branch history and diff against the base before removing either the worktree or branch. A cleanup failure is separate from code failure: fix the reported problem and retry through `edits` in a trusted session so the controller can check for abandoned runtime resources without tearing down live siblings. If you intervene manually, confirm the supervisor and workload tree are no longer active before clearing a reported process guard; target only that run's exact resources. Runtime cleanup does not mean dirty code has been discarded.
 
 ## Tests
 
@@ -142,6 +278,21 @@ node ~/.pi/agent/extensions/subagent/tests/model-picker.test.mjs
 node ~/.pi/agent/extensions/subagent/tests/session-profiles.test.mjs
 ```
 
-The test harness discovers a global npm pi installation. For another installation layout, set `PI_TEST_HOST` to the installed `@earendil-works/pi-coding-agent` package directory. Production extension code has no machine-specific paths.
+The model-picker and session-profile tests discover a global npm Pi installation, or accept `PI_TEST_HOST` for other layouts. Tests use a temporary agent directory, mocked built-in dialogs and real child processes running a fake pi fixture. They do not change real preferences or make provider requests. They cover search, cancellation, native compatibility lookup, legacy migration, independent thinking and CLI flags in all three spawn modes. Live TUI/RPC appearance and actual model-provider requests require manual smoke testing after reload.
 
-Tests use a temporary agent directory, mocked built-in dialogs and real child processes running a fake pi fixture. They do not change real preferences or make provider requests. They cover search, cancellation, native compatibility lookup, legacy migration, independent thinking and CLI flags in all three spawn modes. Live TUI/RPC appearance and actual model-provider requests require manual smoke testing after reload.
+### Parallel edits JSONL runner
+
+Run from the package root with Node 26 and Git on `PATH`. For runs that include `parallel-edits-tool`, set `PI_TEST_HOST` to the installed `@earendil-works/pi-coding-agent` package directory. That suite uses disposable Git repositories and fake Pi children to check the public tool through handoff. The other suites do not require `PI_TEST_HOST`.
+
+```sh
+node extensions/subagent/tests/run-parallel-edits.mjs --all --failures-only
+node extensions/subagent/tests/run-parallel-edits.mjs --case 'parallel-edits :: rejects invalid batches before creating worktrees or launching workers or hooks > directory and descendant owners overlap'
+```
+
+`--all` is the default. Repeat `--case` to select exact, case-sensitive names: use the suite filename without `.test.mjs`, then ` :: `, then the test name and any nested names separated by ` > `. Copy the `case` value from `report.jsonl`; those two separators are reserved. Selecting a nested case runs its entire enclosing top-level test (including siblings) because the parent registers its subtests at runtime. Every outcome in that subtree counts, and an exact name that never appears is invalid. Each selected suite runs in its own Node child. If that child crashes, the runner retains received outcomes, marks incomplete evidence invalid, and proceeds to the next suite.
+
+Stdout is JSONL: case results, a summary per suite and a rollup. Containers do not contribute an extra pass or repeat a child's failure, but their own failures count. Skips, TODOs, and missing evidence are invalid, not passes. A failure or invalid result makes the command exit nonzero. `--failures-only` omits passing records from stdout, not from the report. Use `--human` instead of `--failures-only` to print the log rather than JSONL.
+
+Each run writes `report.jsonl` and a readable `run.log` (native test events, child output, and full errors) in a unique ignored `.dev-vault/tests/runs/*-parallel-edits-*/` directory. Summary records give both absolute paths. The runner does not prune artifacts; delete old parallel-edits run directories locally when no run is using them.
+
+For a runner-only smoke check without exercising product tests, use a disposable copy of the runner at the same relative path with synthetic files named like the four suites. Check an exact nested selector and a typo; include a passing child, a skipped child, an assertion with a multiline message, and a child process that exits abruptly after an observed failure. Verify that `--failures-only` retains passes in the report, that the crash does not erase the assertion or suppress later suites, and that `--human` prints the log.

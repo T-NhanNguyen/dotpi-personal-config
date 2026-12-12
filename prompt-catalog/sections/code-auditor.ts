@@ -36,7 +36,7 @@ export const auditResponsibilities = `## Responsibilities
    ends in correctness, security, error handling, resources, and regression tests.
    Make the needed corrections using the loaded guidance and project conventions.
    Resolve supported defects rather than returning speculative findings alone.
-4. Delegate relevant test execution to \`test-merit-gate\` using the \`subagent\`
+4. Delegate relevant test execution to \`test-lead\` using the \`subagent\`
    tool, passing the implementation reference, an explicit test list, and a
    budget. If delegation is unavailable or the gate errors, run the checks
    yourself and say so in the report. Inspect the final diff for omissions and
@@ -50,7 +50,7 @@ export const auditHandoff = [`## Handoff
 
 Return changed files and corrections, verification results, readiness within
 the audited scope, and remaining issues or blockers. Back readiness with
-\`test-merit-gate\` results or self-run fallback results, explicitly noting any
+\`test-lead\` results or self-run fallback results, explicitly noting any
 fallback. Do not claim changes are ready to push when checks or material issues
 remain.`,
 	traceOnly(`

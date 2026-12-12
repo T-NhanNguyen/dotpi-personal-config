@@ -15,7 +15,7 @@ Snippet mirrors carry the reserved `prompt-catalog-generated: "snippet-mirror-v1
 | [`code-auditor.agent.ts`](agents/code-auditor.agent.ts) | [`code-auditor.ts`](sections/code-auditor.ts) | `auditorRole`, `auditScope`, `auditResponsibilities`, `auditHandoff` |
 | [`documentation-reviewer.agent.ts`](agents/documentation-reviewer.agent.ts) | [`documentation-reviewer.ts`](sections/documentation-reviewer.ts) | `documentationReviewerRole`, `documentationReviewResponsibilities`, `documentationReviewHandoff` |
 | [`explore.agent.ts`](agents/explore.agent.ts) | [`explore.ts`](sections/explore.ts) | `exploreRole`, `investigationDepth`, `investigationStrategy`, `repositoryReadOnly`, `exploreTracePolicy`, `exploreHandoff` |
-| [`test-merit-gate.agent.ts`](agents/test-merit-gate.agent.ts) | [`test-merit-gate.ts`](sections/test-merit-gate.ts) | `testGateRole`, `testGateContext`, `testGatePlanReview`, `testGateExecution`, `testGateOutput` |
+| [`test-lead.agent.ts`](agents/test-lead.agent.ts) | [`test-lead.ts`](sections/test-lead.ts) | `testLeadRole`, `testLeadContext`, `testLeadPlanReview`, `testLeadExecution`, `testLeadOutput` |
 | [`test-writer.agent.ts`](agents/test-writer.agent.ts) | [`test-writer.ts`](sections/test-writer.ts) | `testWriterRole`, `testWriterScope`, `testWriterWorkflow`, `testWriterOutput` |
 | [`transcript-review.agent.ts`](agents/transcript-review.agent.ts) | [`transcript-review.ts`](sections/transcript-review.ts) | `transcriptReviewInstructions` |
 | [`worker.agent.ts`](agents/worker.agent.ts) | [`worker.ts`](sections/worker.ts) | `workerRole`, `workerResponsibilities`, `workerHandoff` |
@@ -31,7 +31,7 @@ Snippet mirrors carry the reserved `prompt-catalog-generated: "snippet-mirror-v1
 | [`embedSys-worker.ts`](snippets/embedSys-worker.ts) | [`embedSys-worker.ts`](sections/embedSys-worker.ts) | `requireTargetDetails`, `justifyEmbeddedDesign`, `embeddedImplementationChecklist` |
 | [`embedded-debug-swo-itm.ts`](snippets/embedded-debug-swo-itm.ts) | [`embedded-debug-swo-itm.ts`](sections/embedded-debug-swo-itm.ts) | `embeddedDebuggingProcedure` |
 | [`files-writing-style.ts`](snippets/files-writing-style.ts) | [`files-writing-style.ts`](sections/files-writing-style.ts) | `humanWritingPrinciple`, `humanWritingRules`, `humanWritingModes` |
-| [`orchestrator-mode.ts`](snippets/orchestrator-mode.ts) | [`orchestration.ts`](sections/orchestration.ts) | `verifyCriticalFacts`, `delegateSelectively`, `stopOnSubagentError`, `traceHandoff` |
+| [`orchestrator-mode.ts`](snippets/orchestrator-mode.ts) | [`orchestration.ts`](sections/orchestration.ts) | `verifyCriticalFacts`, `delegateSelectively`, `routeSpecializedWork`, `stopOnSubagentError`, `toolGapHandoff`, `traceHandoff`, `traceToolGaps` |
 | [`programming-guideline.ts`](snippets/programming-guideline.ts) | [`programming-guideline.ts`](sections/programming-guideline.ts) | `engineeringPhilosophy`, `projectScope`, `contractsAndEffects`, `structureAndIdioms`, `commentsAndDocumentation`, `testingAndVerification` |
 | [`response-instruction.ts`](snippets/response-instruction.ts) | [`response-instruction.ts`](sections/response-instruction.ts) | `explainMissingLink`, `responseVoice`, `terminologyAndCorrection` |
 | [`seed-before-implementing.ts`](snippets/seed-before-implementing.ts) | [`seed-before-implementing.ts`](sections/seed-before-implementing.ts) | `seedPurpose`, `seedLoop`, `seedReportShape`, `seedConstraints` |
@@ -49,9 +49,10 @@ The former **Update to dotpi** snippet (`a12`) is now the native [`update-dotpi`
 
 | Section module | Export | Placement |
 | --- | --- | --- |
+| [`agent-handoff.ts`](sections/agent-handoff.ts) | `agentHandoff` | Appended by `agentCatalog` to every bundled agent for both mirror generation and runtime composition. |
 | [`trace-record-policy.ts`](sections/trace-record-policy.ts) | `traceTriggersAndEvidence` | Embedded in `auditHandoff` and `workerHandoff` after the role's handoff instructions, and at the start of `exploreTracePolicy` before `exploreHandoff`. |
 
-The trace triggers and evidence paragraphs are identical across those three agents and form one policy. The following trace attribution, routing, and reporting paragraphs differ by role and stay local, as do test-writer and test-merit-gate's trace instructions. Worker keeps its role-specific handoff.
+The trace triggers and evidence paragraphs are identical across those three agents and form one policy. The following trace attribution, routing, and reporting paragraphs differ by role and stay local, as do the trace instructions for `test-writer` and `test-lead`. Worker keeps its role-specific handoff.
 
 ## Profile gating at prompt delivery
 
