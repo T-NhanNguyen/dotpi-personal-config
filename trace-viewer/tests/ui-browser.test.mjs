@@ -15,8 +15,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 test('real pointer/keyboard menus, bounded viewport, readable graph and exact edges', {skip:!available,timeout:90000},async t=>{
  const sample=await records('../examples/full-feature-workspace/.dev-vault/traces/ui-design-sample/trace.jsonl');
- const real=await records('../../.dev-vault/traces/frontend-swap/trace.jsonl').catch(error=>{if(error.code!=='ENOENT')throw error;return null;});
- if(!real)t.diagnostic('Local real frontend-swap trace unavailable; real-dataset cases omitted.');
+ const frontendSwap=await records('./fixtures/frontend-swap.jsonl');
  const special=[...sample.slice(0,3)].map((r,i)=>({...r,id:'x'+i,body:i===0?'Long evidence paragraph. '.repeat(500):r.body,supports:i===0?['x1','x1','x0','missing']:i===1?['x0','x2']:[]}));
  const replies=[['d1','decision',[]],['r1','review',['d1']],['r2','review',['d1']],['r3','review',['r1']]].map(([id,kind,supports])=>({...sample[0],id,kind,title:'Thread '+id,body:'Body '+id,supports}));
  const deadends=[['f1','finding',[]],['x1','deadend',[]],['f2','finding',['f1']],['x2','deadend',['f1','f2']]]
@@ -25,9 +24,9 @@ test('real pointer/keyboard menus, bounded viewport, readable graph and exact ed
  special[0].steps=[{action:'Inspect the bounded evidence pane',ref:'fixture:x0'}];
  special.forEach(row=>{row.failureClass='fixture-pattern';});
  const longVault='/fixture/'+('long-project-directory/'.repeat(18))+'vault';
- const datasets={sample,...(real?{real}:{}),special,replies,deadends};
+ const datasets={sample,'frontend-swap':frontendSwap,special,replies,deadends};
  const longTrace='a-very-long-trace-title-that-must-wrap-and-clamp-without-growing-the-four-complete-sidebar-rows';
- const choices=['sample',longTrace,'special','replies','later','deadends',...(real?['real']:[])];
+ const choices=['sample',longTrace,'special','replies','later','deadends','frontend-swap'];
  const requests=[];
  let emptyVaults=false;
  const server=createServer(async(req,res)=>{
@@ -304,7 +303,7 @@ test('real pointer/keyboard menus, bounded viewport, readable graph and exact ed
     await click('[data-row="x2"]');await click('#graphTab');
     assert.equal(await evaluate(`document.querySelector('.node.selected').dataset.id`),'x2','timeline selection still resolves to the branch');
    }
-   if(trace==='real'){
+   if(trace==='frontend-swap'){
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.branch-node')].map(e=>[e.dataset.id,e.dataset.layoutParent])`),[['r1','d1'],['r2','d1'],['r3','r1']]);
     assert(await evaluate(`[...document.querySelectorAll('.sequence-edge')].every(e=>!['r1','r2','r3'].includes(e.dataset.source)&&!['r1','r2','r3'].includes(e.dataset.target))`));
     assert(await evaluate(`[...document.querySelectorAll('.support-edge')].filter(e=>['r1','r2','r3'].includes(e.dataset.source)).every(e=>e.getAttribute('stroke')==='#4e78d5')`),'reviews retain their real blue kind');
@@ -333,7 +332,7 @@ test('real pointer/keyboard menus, bounded viewport, readable graph and exact ed
    await click('#readable');assert.equal(await evaluate(`document.querySelector('#zoomValue').textContent`),'100%');
    await click('#progress button:last-child');
    assert(await evaluate(`(()=>{const c=document.querySelector('.node.selected .node-card').getBoundingClientRect(),g=document.querySelector('#graph').getBoundingClientRect();return c.x>=g.x&&c.right<=g.right&&c.y>=g.y&&c.bottom<=g.bottom;})()`));
-   if(trace==='real')assert(await evaluate(`document.querySelector('#dataCheckContent').textContent.includes('Main sequence: file order, not support')`));
+   if(trace==='frontend-swap')assert(await evaluate(`document.querySelector('#dataCheckContent').textContent.includes('Main sequence: file order, not support')`));
   }
  }
  await cdp('Emulation.setTimezoneOverride',{timezoneId:'UTC'});

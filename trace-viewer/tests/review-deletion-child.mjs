@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import {createRequire, syncBuiltinESMExports} from 'node:module';
+import {fileURLToPath} from 'node:url';
 
 const options = JSON.parse(process.argv[2]);
 const file = path.join(options.cwd, '.dev-vault/traces', options.trace || 't', 'trace.jsonl');
@@ -67,19 +68,26 @@ async function extensionAppend(input) {
  if (!host || !fs.existsSync(path.join(host, 'package.json'))) throw Error('Explicit compatible PI_TEST_HOST required');
  const require = createRequire(path.join(host, 'package.json'));
  const {createJiti} = require('jiti');
- const compat = [path.join(path.dirname(host), 'pi-ai/dist/compat.js'), path.join(host, 'node_modules/@earendil-works/pi-ai/dist/compat.js')].find(p => fs.existsSync(p));
- if (!compat) throw Error('PI_TEST_HOST lacks pi-ai compat.js');
+ const dependency = (name, file) => {
+  const found = require.resolve.paths(name).map(dir => path.join(dir, name, file)).find(candidate => fs.existsSync(candidate));
+  if (!found) throw Error(`Cannot find test dependency ${name}/${file}`);
+  return found;
+ };
  const alias = {
   '@earendil-works/pi-coding-agent':path.join(host,'dist/index.js'),
-  '@earendil-works/pi-ai':compat,
-  '@earendil-works/pi-agent-core':path.join(host,'node_modules/@earendil-works/pi-agent-core/dist/index.js'),
-  '@earendil-works/pi-tui':path.join(host,'node_modules/@earendil-works/pi-tui/dist/index.js'),
+  '@earendil-works/pi-ai':dependency('@earendil-works/pi-ai','dist/compat.js'),
+  '@earendil-works/pi-agent-core':dependency('@earendil-works/pi-agent-core','dist/index.js'),
+  '@earendil-works/pi-tui':dependency('@earendil-works/pi-tui','dist/index.js'),
   typebox:require.resolve('typebox'),
  };
  const jiti = createJiti(import.meta.url, {alias, moduleCache:false});
- const factory = await jiti.import(new URL('../../extensions/traces/index.ts', import.meta.url).pathname, {default:true});
+ const factory = await jiti.import(fileURLToPath(new URL('../../extensions/traces/index.ts', import.meta.url)), {default:true});
  let append;
- factory({registerTool(tool) { if (tool.name === 'trace_append') append = tool; }, registerCommand() {}});
+ factory({
+  registerTool(tool) { if (tool.name === 'trace_append') append = tool; },
+  registerCommand() {},
+  registerEntryRenderer() {},
+ });
  if (!append) throw Error('trace_append not registered');
  if (options.startBarrier) pause('prepared');
  return append.execute('review-deletion-fixture', input, undefined, undefined, {cwd:options.cwd});

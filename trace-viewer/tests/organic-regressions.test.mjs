@@ -58,9 +58,12 @@ function assertGeometry(records,data){
 }
 
 test('real frontend-swap reviews fan beside d1 with r3 nested, without changing raw supports',async()=>{
- // Read-only snapshot: never call the live trace API or write to the vault.
- const records=(await readFile(new URL('../../.dev-vault/traces/frontend-swap/trace.jsonl',import.meta.url),'utf8')).trim().split('\n').map(JSON.parse);
+ // The fixture keeps the long spine and late file-order reviews without private trace content.
+ const records=(await readFile(new URL('./fixtures/frontend-swap.jsonl',import.meta.url),'utf8')).trim().split('\n').map(JSON.parse);
  const edges=records.flatMap(n=>(n.supports||[]).map(target=>({source:n.id,target})));
+ assert.equal(records.length,58);
+ assert.deepEqual([records[7].id,...records.slice(32,35).map(n=>n.id)],['d1','r1','r2','r3']);
+ assert.deepEqual(edges,[{source:'r1',target:'d1'},{source:'r2',target:'d1'},{source:'r3',target:'r1'}]);
  const before=JSON.stringify(records),data=graph.layoutLive(records,edges),byId=new Map(data.nodes.map(n=>[n.id,n]));
  assertGeometry(records,data);
  assert.equal(JSON.stringify(records),before);

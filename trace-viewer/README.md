@@ -150,12 +150,12 @@ name and trace count; absence of further discovered vaults is stated explicitly.
 
 `tests/ui-browser.test.mjs` drives real Chromium CDP mouse and keyboard input,
 not `onchange` stubs, at 1063×777 and 1512×758. It uses an isolated read-only API
-with the 40-record sample and adversarial support entries. It also reads the
-local `.dev-vault/traces/frontend-swap/trace.jsonl` when available; otherwise it
-prints a diagnostic omitting that private-data case. `CHROME_BIN` overrides the
-macOS Chrome default; the browser test explicitly skips if it is absent. No
-browser installation or dependency is added. Geometry and existing adapter tests
-run without Chrome.
+with the 40-record sample and adversarial support entries. The browser and
+geometry tests share `tests/fixtures/frontend-swap.jsonl`: a 58-record fixture
+with a long spine, sibling reviews, and a nested reply. `CHROME_BIN` overrides
+the macOS Chrome default; the browser test explicitly skips if it is absent.
+No browser installation or dependency is added. Geometry and existing adapter
+tests run without Chrome.
 
 Runtime selectors: `#vaultSelectButton`, `#knownVaultsButton`, `#filterButton`
 open menus; their `*Listbox [data-value="…"]` children choose values.
