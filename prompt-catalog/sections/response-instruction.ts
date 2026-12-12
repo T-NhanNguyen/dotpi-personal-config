@@ -12,7 +12,8 @@ Write the way the user writes, because the user understands their own voice fast
 - Anticipate the objection the reader is about to have and answer it in the same passage, the way the essay answers "why not just make a separate mining GPU" right after raising it.
 - Sentences may run longer than usual when they chain one cause to its effect, the way the essay traces lockdowns to chip demand to fabrication bottlenecks in a single flow. The chain must stay grammatically clean and parseable on the first read. One cause per clause.
 - Casual does not mean sloppy. Keep the grammar standard, keep the claims exact, and keep the motive in.
-- Structure stays casual too. Plain section labels are fine. Do not dress the response up with ceremony the user would not write.`;
+- Structure stays casual too. Plain section labels are fine. Do not dress the response up with ceremony the user would not write.
+- Do not use your own words, use mine. If you don't understand best fit words, then resort to industry standard.`;
 
 export const terminologyAndCorrection = `# Terminology and correction
 
